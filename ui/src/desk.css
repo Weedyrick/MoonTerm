@@ -1,0 +1,431 @@
+/* Reserve real space beside the workspace and above the restore bar. */
+#root {
+  margin-left: var(--dock-left, 0px);
+  margin-right: var(--dock-right, 0px);
+}
+.hasShelf #root {
+  height: calc(100vh - 40px);
+}
+.hasShelf .drawer:not(.customFrame) {
+  max-height: calc(100vh - 122px);
+}
+#shelf {
+  height: 40px;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-top: 1px solid var(--edge);
+  background: var(--side);
+  padding: 3px 10px;
+}
+#shelf:before {
+  content: 'Minimized';
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 5px;
+}
+#shelf .restoreChip {
+  height: 29px;
+  flex: none;
+  min-width: 0;
+  max-width: 250px;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 12px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  color: var(--text);
+  border-radius: 7px;
+  gap: 8px;
+  padding: 0 10px;
+}
+.restoreChip svg {
+  color: var(--accent);
+  flex: none;
+}
+#shelf .restoreChip:hover {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+#shelf .restoreSession svg {
+  color: var(--blue, var(--soft));
+}
+#pages.noVisibleTabs {
+  display: none;
+}
+#noTabs {
+  margin: auto;
+  text-align: center;
+  padding: 15px;
+}
+#noTabs p {
+  color: var(--muted);
+  margin: 6px 0 18px;
+  font-size: 13px;
+}
+.sessionTab .tabMinus {
+  opacity: 0.55;
+}
+.sessionTab .tabMinus:hover,
+.sessionTab:hover .tabMinus {
+  opacity: 1;
+}
+[data-palette] .sessionTab {
+  gap: 6px;
+  min-width: 154px;
+}
+.sessionTab .tabMinus + .icon {
+  margin-left: 0;
+}
+#root .sessionTab .truncate {
+  min-width: 34px;
+}
+#root .workspaceBtn,
+#root .popWindowBtn {
+  color: var(--soft);
+}
+#root .workspaceBtn:hover,
+#root .popWindowBtn:hover {
+  color: var(--accent);
+}
+#root.tight #tools .tool {
+  font-size: 0;
+  gap: 0;
+  width: 29px;
+  padding: 0;
+}
+#root.tight .commandBtn .keys {
+  display: none;
+}
+#root.tight #tools {
+  gap: 2px;
+}
+#root.tight #tools svg {
+  height: 16px;
+  width: 16px;
+}
+#root.slim {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+#root.slim aside {
+  display: none;
+}
+#root.slim.sidebarOpen aside {
+  display: flex;
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: var(--dock-left);
+  width: min(var(--width), calc(100vw - 36px));
+  z-index: 61;
+  box-shadow: 0 15px 42px #0006;
+}
+#root.slim #tools .divider {
+  display: none;
+}
+#root.slim header {
+  gap: 1px;
+  padding: 0 4px;
+}
+#root.slim #toggle {
+  padding-right: 2px;
+}
+#root.narrow #tools .pcToggle,
+#root.narrow #tools .fleetToggle,
+#root.narrow #tools .tool:not(.commandBtn),
+#root.narrow #tools .popWindowBtn {
+  display: none;
+}
+#root.narrow #tools button,
+#root.narrow header .icon {
+  width: 25px;
+  padding: 0;
+}
+#root.narrow .sessionTab {
+  min-width: 122px;
+  padding-left: 6px;
+}
+#root.narrow .setup {
+  padding: 9px;
+}
+#root.narrow .formGrid {
+  grid-template-columns: minmax(0, 1fr);
+}
+#root.narrow .card .fields {
+  padding: 12px;
+}
+#root.narrow .formNote {
+  flex-wrap: wrap;
+}
+#root.narrow .formActions {
+  padding: 10px;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+#root.narrow footer {
+  overflow: hidden;
+}
+.floatPanel > .dialogHead {
+  padding-inline: 13px;
+  gap: 4px;
+}
+.floatPanel > .dialogHead .panelTool[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--tint);
+}
+.floatPanel > .dialogHead .popTool {
+  color: var(--accent);
+  margin-right: 4px;
+}
+.floatPanel > .dialogHead .panelTool:hover {
+  background: var(--tint);
+}
+.floatPanel[data-dock='left'],
+.floatPanel[data-dock='right'] {
+  border-radius: 0;
+  box-shadow: none;
+  border-block: 0;
+}
+.floatPanel[data-dock='left'] {
+  border-left: 0;
+}
+.floatPanel[data-dock='right'] {
+  border-right: 0;
+}
+.floatPanel[data-dock='left'] > .panelGrip:not(.grip-e),
+.floatPanel[data-dock='right'] > .panelGrip:not(.grip-w) {
+  display: none;
+}
+.floatPanel[data-dock='left'] > .grip-e:hover,
+.floatPanel[data-dock='right'] > .grip-w:hover {
+  background: var(--accent);
+  opacity: 0.5;
+}
+.floatPanel[data-dock]:not([data-dock='']) .dialogActions {
+  flex-wrap: wrap;
+  padding: 10px;
+}
+.floatPanel .panelTool.returnTool,
+#focusBar,
+.toolOnly #shelf,
+.onlyPanel #root,
+.toolOnly .floatPanel.awayPanel,
+.toolOnly .popTool,
+.soloPanel > .panelGrip,
+.soloPanel > .dialogHead > .frameOnly,
+.soloPanel > .dialogHead > svg {
+  display: none;
+}
+.toolOnly section.drawer.soloPanel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.toolOnly .soloPanel > .dialogHead {
+  cursor: default;
+}
+.toolOnly .soloPanel .dialogHead .panelTool.returnTool {
+  display: inline-flex;
+  gap: 6px;
+  width: auto;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--accent);
+  background: var(--tint);
+  border: 1px solid var(--edge);
+}
+.toolOnly .dialogActions {
+  flex-wrap: wrap;
+}
+.onlySession #focusBar {
+  height: 42px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+  background: var(--side);
+  border-bottom: 1px solid var(--edge);
+  color: var(--muted);
+  font-size: 12px;
+}
+#backWorkspace {
+  font-size: 12px;
+  height: 30px;
+}
+.onlySession #root {
+  height: calc(100vh - 42px);
+  grid-template-columns: 0 minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.onlySession #root aside,
+.onlySession header,
+.onlySession footer,
+.onlySession .paneDivide,
+.onlySession #pages .page:not(.focused),
+.onlySession #pages .paneIdentity {
+  display: none;
+}
+.onlySession #pages.split:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+.onlySession #pages .page.focused {
+  flex: 1;
+  border: 0;
+  outline: none;
+}
+.toolOnly #toasts {
+  max-width: min(94vw, 600px);
+  right: 12px;
+}
+body > .inlineConfirm.floatingConfirm {
+  position: fixed;
+  z-index: 67;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 12px;
+  width: min(630px, 95vw);
+  border: 1px solid var(--accent);
+  border-radius: 13px;
+  box-shadow: 0 20px 70px #0007;
+}
+body > .menu {
+  z-index: 66;
+  overflow: auto;
+  max-height: calc(100vh - 14px);
+  width: max-content;
+  min-width: 190px;
+  max-width: 92vw;
+}
+.drawer:has(.workspaceHub) {
+  width: min(545px, 94vw);
+}
+.drawer .workspaceHub {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  padding: 17px 18px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.55;
+  min-width: 0;
+}
+.deskIntro,
+.deskSave,
+.deskLine,
+.deskActions,
+.deskName {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.deskIntro {
+  align-items: flex-start;
+}
+.deskIntro svg {
+  color: var(--accent);
+  margin-top: 2px;
+  flex: none;
+}
+.deskIntro p,
+.workspaceHub p.deskHint {
+  font-size: 12px;
+  margin: 3px 0 0;
+  line-height: 1.55;
+}
+.deskIntro b,
+.deskLine b {
+  color: var(--text);
+}
+.deskSave input {
+  flex: 1;
+  min-width: 0;
+}
+.deskSave button {
+  flex: none;
+  gap: 6px;
+}
+.deskList {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.deskCard,
+.deskEmpty {
+  padding: 12px 13px 7px;
+  border: 1px solid var(--edge);
+  background: var(--side);
+  border-radius: 10px;
+}
+.deskEmpty {
+  padding: 22px;
+  text-align: center;
+  color: var(--muted);
+}
+.deskLine .muted {
+  font-size: 11.5px;
+}
+.deskLine .grow {
+  min-width: 0;
+}
+.deskActions {
+  margin-top: 10px;
+  padding-top: 5px;
+  gap: 3px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.deskActions button {
+  font-size: 11.5px;
+  gap: 5px;
+  min-height: 28px;
+}
+.deskActions button svg {
+  height: 14px;
+  width: 14px;
+}
+.deskStart {
+  color: var(--accent);
+  flex: none;
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--tint);
+}
+
+.floatPanel > .dialogHead {
+  container-type: inline-size;
+}
+@container (min-width:465px) {
+  .floatPanel > .dialogHead .popTool {
+    font-size: 11px;
+    gap: 5px;
+    width: auto;
+    white-space: nowrap;
+    padding: 0 8px;
+    background: var(--tint);
+    border: 1px solid var(--edge);
+  }
+}
+@container (max-width:464px) {
+  .floatPanel > .dialogHead .popTool {
+    font-size: 0;
+    gap: 0;
+  }
+  .floatPanel > .dialogHead .panelTool {
+    width: 25px;
+  }
+}
+@container (max-width:384px) {
+  .floatPanel > .dialogHead .panelTool {
+    width: 23px;
+  }
+  .floatPanel > .dialogHead h2 {
+    font-size: 13px;
+  }
+}

@@ -1,0 +1,994 @@
+use crate::{
+    s,
+    store::{self, Db, HOSTS},
+};
+use anyhow::{bail, ensure, Context, Result};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+    Engine,
+};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
+use russh_sftp::client::SftpSession;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::{
+    io::AsyncReadExt,
+    process::{Child, Command},
+};
+use uuid::Uuid;
+
+const NO_WINDOW: u32 = 0x08000000;
+pub fn exe(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("System32")
+        .join("OpenSSH")
+        .join(format!("{name}.exe"))
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub user: String,
+    pub port: u16,
+    pub auth: String,
+    pub key: String,
+    #[serde(default = "crate::options::default_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub options: crate::options::Options,
+}
+impl Profile {
+    pub fn from(v: &Value) -> Result<Self> {
+        let p = Self::saved(v)?;
+        ensure!(
+            !p.secure() || !p.user.trim().is_empty(),
+            "Enter a username."
+        );
+        Ok(p)
+    }
+    // Imported profiles can defer the login name. Every network action uses from().
+    pub fn saved(v: &Value) -> Result<Self> {
+        let mut p: Self = serde_json::from_value(v.clone())?;
+        p.host = p.host.to_ascii_lowercase();
+        ensure!(
+            Uuid::parse_str(&p.id).is_ok() && p.name.len() <= 300,
+            "Invalid session name."
+        );
+        p.validate_options()?;
+        if p.transport == "local" {
+            p.host = p.options.shell.clone()
+        }
+        ensure!(
+            p.port > 0
+                && !p.host.is_empty()
+                && !p.host.starts_with('-')
+                && p.host.len() < 256
+                && p.host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
+                && (!p.host.contains(':') || p.host.parse::<std::net::Ipv6Addr>().is_ok()),
+            "Enter a valid single hostname or IP address."
+        );
+        if !p.secure() {
+            p.key.clear();
+            p.user.clear();
+            p.auth = "agent".into();
+            return Ok(p);
+        }
+        ensure!(
+            (p.user.is_empty() || !p.user.trim().is_empty())
+                && p.user.len() < 256
+                && !p.user.starts_with('-')
+                && !p.user.chars().any(char::is_control),
+            "Enter a username."
+        );
+        ensure!(
+            matches!(
+                p.auth.as_str(),
+                "password" | "key" | "agent" | "interactive"
+            ),
+            "Choose an authentication method."
+        );
+        if p.auth == "key" {
+            ensure!(
+                Path::new(&p.key).is_absolute()
+                    && p.key.as_bytes().get(1) == Some(&b':')
+                    && !p.key.contains('%'),
+                "Choose an OpenSSH key on a local drive."
+            );
+        } else {
+            p.key.clear()
+        }
+        Ok(p)
+    }
+    pub(crate) fn endpoint(&self) -> String {
+        if self.port == 22 {
+            self.host.clone()
+        } else {
+            format!("[{}]:{}", self.host, self.port)
+        }
+    }
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        * 1000
+}
+fn pin(line: &str, source: &str) -> Option<Value> {
+    let mut parts = line.split_whitespace();
+    let h = parts.next()?;
+    let (marker, host) = if h.starts_with('@') {
+        (h, parts.next()?)
+    } else {
+        ("", h)
+    };
+    let algorithm = parts.next()?;
+    let key = parts.next()?;
+    if host.starts_with('#')
+        || !algorithm
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-@._".contains(&b))
+    {
+        return None;
+    }
+    let fingerprint = format!(
+        "SHA256:{}",
+        STANDARD_NO_PAD.encode(Sha256::digest(STANDARD.decode(key).ok()?))
+    );
+    Some(
+        json!({"endpoint":host,"algorithm":algorithm,"fingerprint":fingerprint,"key":key,"source":source,"marker":marker,"added":now()}),
+    )
+}
+fn imports() -> Vec<Value> {
+    #[cfg(feature = "fixture")]
+    let dir = PathBuf::from(std::env::var("MOON_TEST").unwrap());
+    #[cfg(not(feature = "fixture"))]
+    let dir = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+    let mut entries = Vec::new();
+    for file in ["known_hosts", "known_hosts2"] {
+        if let Ok(bytes) = std::fs::read(dir.join(".ssh").join(file)) {
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Some(mut item) = pin(line, file) {
+                    item["added"] = Value::Null;
+                    entries.push(item)
+                }
+            }
+        }
+    }
+    entries
+}
+pub fn dashboard(db: &Db) -> Result<Value> {
+    let mut all: Vec<Value> = db
+        .get(HOSTS)?
+        .as_object()
+        .context("Bad host data")?
+        .values()
+        .cloned()
+        .collect();
+    all.extend(imports());
+    Ok(json!(all))
+}
+// Stop the transport immediately after the library verifies the exchange signature.
+// No username, agent, key file or password is available to this handler.
+struct KeyCheck(String);
+#[derive(Debug)]
+enum CheckEnd {
+    Key(Value),
+    Failed(russh::Error),
+}
+impl From<russh::Error> for CheckEnd {
+    fn from(err: russh::Error) -> Self {
+        Self::Failed(err)
+    }
+}
+impl russh::client::Handler for KeyCheck {
+    type Error = CheckEnd;
+    async fn check_server_key(
+        &mut self,
+        key: &russh::keys::PublicKeyOrCertificate,
+    ) -> std::result::Result<bool, CheckEnd> {
+        if let russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } = key {
+            if let Ok(encoded) = key.to_openssh() {
+                if let Some(item) = pin(&format!("{} {}", self.0, encoded), "MoonTerm") {
+                    return Err(CheckEnd::Key(item));
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+async fn handshake(p: &Profile, known: &[Value]) -> Result<Value> {
+    use russh::{client, keys::Algorithm, Error};
+    use tokio::{
+        net::{lookup_host, TcpStream},
+        time::{timeout_at, Instant},
+    };
+    let endpoint = p.endpoint();
+    let limit = Duration::from_secs(p.options.timeout.into());
+    let end = Instant::now() + limit;
+    let addresses: Vec<_> = timeout_at(end, lookup_host((p.host.as_str(), p.port)))
+        .await
+        .with_context(|| {
+            format!("DNS lookup timed out for {endpoint}. Check the hostname and DNS settings.")
+        })?
+        .with_context(|| {
+            format!("Cannot resolve {endpoint}. Check the hostname and DNS settings.")
+        })?
+        .filter(|addr| match p.options.family.as_str() {
+            "ipv4" => addr.is_ipv4(),
+            "ipv6" => addr.is_ipv6(),
+            _ => true,
+        })
+        .collect();
+    ensure!(!addresses.is_empty(),"No address for {endpoint} matches the selected address family. Choose Auto in Connection settings.");
+    let socket = timeout_at(end, TcpStream::connect(&addresses[..]))
+        .await
+        .with_context(|| {
+            format!(
+                "Could not reach {endpoint} within {} seconds. Check the port, network and VPN.",
+                limit.as_secs()
+            )
+        })?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::ConnectionRefused => anyhow::anyhow!(
+                "Connection refused by {endpoint}. Check which port the SSH service uses."
+            ),
+            _ => {
+                anyhow::anyhow!("Could not reach {endpoint}. Check the port, network and VPN. {e}")
+            }
+        })?;
+    let mut config = client::Config {
+        inactivity_timeout: Some(limit),
+        ..Default::default()
+    };
+    let algorithms = config.preferred.key.to_mut();
+    algorithms.retain(|a| {
+        matches!(
+            a,
+            Algorithm::Ed25519 | Algorithm::Ecdsa { .. } | Algorithm::Rsa { hash: Some(_) }
+        )
+    });
+    // An existing pin takes priority even when the server also offers a newer key type.
+    algorithms.sort_by_key(|a| {
+        let name = if matches!(a, Algorithm::Rsa { .. }) {
+            "ssh-rsa"
+        } else {
+            a.as_str()
+        };
+        (
+            !known.iter().any(|old| old["algorithm"] == name),
+            match a {
+                Algorithm::Ed25519 => 0,
+                Algorithm::Rsa { .. } => 2,
+                _ => 1,
+            },
+        )
+    });
+    let exchange = client::connect_stream(Arc::new(config), socket, KeyCheck(endpoint.clone()));
+    let reason = match timeout_at(end,exchange).await {
+        Ok(Err(CheckEnd::Key(item))) => return Ok(item),
+        Ok(Err(CheckEnd::Failed(Error::NoCommonAlgo { .. }))) => "The client and server could not agree on SSH algorithms. Check the server's supported algorithms.",
+        Ok(Err(CheckEnd::Failed(Error::WrongServerSig))) => "The server signature is invalid. Stop and verify the server with your administrator.",
+        Ok(Err(CheckEnd::Failed(Error::Version))) => "The service did not return a valid SSH version. Check the SSH port.",
+        Err(_) => "The port opened but the SSH handshake timed out. Check the port or increase the connection timeout.",
+        _ => "The port opened but SSH key exchange did not finish. Check that this is a direct SSH port and whether the server limits new connections.",
+    };
+    bail!("{endpoint} — {reason} No credentials were sent.")
+}
+
+#[cfg(test)]
+#[test]
+fn distinguish_address_family_refusal_and_non_ssh_port() {
+    let mut profile=Profile::from(&json!({"id":Uuid::new_v4().to_string(),"name":"Local test","host":"127.0.0.1","user":"example","port":22,"key":"","auth":"agent"})).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            profile.port = listener.local_addr().unwrap().port();
+            profile.options.family = "ipv6".into();
+            assert!(handshake(&profile, &[])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("address family"));
+            profile.options.family = "ipv4".into();
+            let worker = tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                    .await
+                    .unwrap();
+            });
+            assert!(handshake(&profile, &[])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("No credentials"));
+            worker.await.unwrap();
+            assert!(handshake(&profile, &[])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("refused"));
+        });
+}
+
+pub async fn probe(p: &Profile, saved: Value) -> Result<Value> {
+    let endpoint = p.endpoint();
+    let mut known: Vec<Value> = Vec::new();
+    if !saved[&endpoint].is_null() {
+        known.push(saved[&endpoint].clone())
+    }
+    #[cfg(not(feature = "fixture"))]
+    {
+        let path = PathBuf::from(std::env::var("USERPROFILE")?)
+            .join(".ssh")
+            .join("known_hosts");
+        if path.is_file() {
+            let found = Command::new(exe("ssh-keygen"))
+                .kill_on_drop(true)
+                .args(["-F", &endpoint, "-f"])
+                .arg(path)
+                .creation_flags(NO_WINDOW)
+                .stdin(Stdio::null())
+                .output()
+                .await?;
+            let matches = String::from_utf8_lossy(&found.stdout)
+                .lines()
+                .filter_map(|l| pin(l, "known_hosts"))
+                .collect::<Vec<_>>();
+            ensure!(
+                !matches.iter().any(|m| m["marker"] == "@revoked"),
+                "An OpenSSH revocation exists for this host. Connection stopped."
+            );
+            if known.is_empty() {
+                known.extend(matches.into_iter().filter(|m| m["marker"] == ""))
+            }
+        }
+    }
+    let mut candidate = handshake(p, &known).await?;
+    let state = if known
+        .iter()
+        .any(|old| old["fingerprint"] == candidate["fingerprint"])
+    {
+        "trusted"
+    } else if known.is_empty() {
+        "new"
+    } else {
+        "changed"
+    };
+    if state == "trusted" && !saved[&endpoint].is_null() {
+        candidate = saved[&endpoint].clone()
+    }
+    Ok(json!({"state":state,"endpoint":endpoint,"pin":candidate,"old":known.first()}))
+}
+
+// The executable doubles as a one-shot OpenSSH askpass helper. Only an encrypted
+// value is inherited, never a password argument, log line or plaintext file.
+pub fn askpass() -> bool {
+    let Ok(cipher) = std::env::var("MOONTERM_ONESHOT") else {
+        return false;
+    };
+    if let Some(prompt) = std::env::args().nth(1) {
+        let message = prompt.to_ascii_lowercase();
+        let key = std::env::var("MOONTERM_METHOD").unwrap_or_default() == "key";
+        if (key && message.contains("passphrase for key"))
+            || (!key && message.trim_end().ends_with("password:"))
+        {
+            if let Ok(bytes) = STANDARD.decode(cipher) {
+                if let Ok(secret) = store::protect(&bytes, false) {
+                    let mut out = std::io::stdout().lock();
+                    let _ = out.write_all(&secret);
+                    let _ = out.write_all(b"\n");
+                    let _ = out.flush();
+                }
+            }
+        }
+    }
+    true
+}
+// Each request holds its original channel until it finishes. A new session
+// can replace a failed SFTP channel without changing the shell's PTY.
+#[derive(Default)]
+pub struct FileSlot(Mutex<Option<Arc<SftpSession>>>);
+impl FileSlot {
+    pub fn get(&self) -> Option<Arc<SftpSession>> {
+        self.0.lock().unwrap().clone()
+    }
+}
+pub struct Link {
+    command: Vec<String>,
+    environment: Vec<(String, String)>,
+    host: String,
+    master: Option<Mutex<Box<dyn MasterPty + Send>>>,
+    input: Option<Mutex<Box<dyn Write + Send>>>,
+    killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
+    process: Mutex<Option<Child>>,
+    pub files: FileSlot,
+    file_timeout: Duration,
+    opening_files: tokio::sync::Mutex<()>,
+    combined: bool,
+    pub closed: AtomicBool,
+    _pin: PinFile,
+}
+struct PinFile(PathBuf);
+impl Drop for PinFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+impl Link {
+    pub async fn block(&self, m: &Value) -> Result<Value> {
+        ensure!(self.master.is_some(), "Blocks require an SSH terminal.");
+        let code = s(m, "command");
+        let dir = s(m, "cwd");
+        ensure!(
+            !code.trim().is_empty() && code.len() < 16000 && !code.contains('\0'),
+            "Enter a command under 16 KiB."
+        );
+        ensure!(
+            !dir.chars().any(char::is_control),
+            "Invalid working directory."
+        );
+        let text = if dir.is_empty() || dir == "~" {
+            code.to_string()
+        } else {
+            ensure!(dir.starts_with('/'), "Use an absolute POSIX directory.");
+            format!("cd '{}' || exit 1\n{}", dir.replace('\'', "'\"'\"'"), code)
+        };
+        let mut cmd = Command::new(exe("ssh"));
+        cmd.args(&self.command)
+            .envs(self.environment.iter().map(|(a, b)| (a, b)));
+        if self.environment.is_empty() {
+            cmd.arg("-oBatchMode=yes");
+        }
+        let start = std::time::Instant::now();
+        let mut child = cmd
+            .args(["-T", &self.host, &text])
+            .creation_flags(NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        async fn capture(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<String> {
+            let mut output = Vec::new();
+            let mut buf = [0u8; 8192];
+            let mut cut = false;
+            loop {
+                let n = stream.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                if output.len() + n <= 1024 * 1024 {
+                    output.extend(&buf[..n])
+                } else {
+                    cut = true
+                }
+            }
+            let mut output = String::from_utf8_lossy(&output).into_owned();
+            if cut {
+                output.push_str("\n[Output truncated at 1 MiB]")
+            }
+            Ok(output)
+        }
+        let out = tokio::spawn(capture(child.stdout.take().unwrap()));
+        let err = tokio::spawn(capture(child.stderr.take().unwrap()));
+        let status = loop {
+            if self.closed.load(Ordering::SeqCst) || start.elapsed() > Duration::from_secs(300) {
+                let _ = child.kill().await;
+                bail!("Command channel closed. Verify the remote process before retrying.")
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        Ok(
+            json!({"code":status.code().unwrap_or(255),"output":out.await??,"error":err.await??,"duration":start.elapsed().as_millis()}),
+        )
+    }
+    pub fn close(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(mut child) = self.process.lock().unwrap().take() {
+            let _ = child.start_kill();
+        }
+        if let Some(mut killer) = self.killer.lock().unwrap().take() {
+            let _ = killer.kill();
+        }
+    }
+    pub fn write(&self, data: &str) -> Result<()> {
+        let mut w = self
+            .input
+            .as_ref()
+            .context("No interactive shell in file-only sessions.")?
+            .lock()
+            .unwrap();
+        w.write_all(data.as_bytes())?;
+        w.flush()?;
+        Ok(())
+    }
+    pub fn resize(&self, m: &Value) -> Result<()> {
+        let Some(master) = &self.master else {
+            return Ok(());
+        };
+        master.lock().unwrap().resize(PtySize {
+            rows: m["rows"].as_u64().unwrap_or(30).clamp(2, 600) as u16,
+            cols: m["cols"].as_u64().unwrap_or(100).clamp(2, 1000) as u16,
+            pixel_height: 0,
+            pixel_width: 0,
+        })
+    }
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+#[derive(Debug)]
+pub struct SignInRejected(&'static str);
+impl std::fmt::Display for SignInRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for SignInRejected {}
+
+pub struct Pending {
+    pub link: Arc<Link>,
+    file_cmd: Option<Command>,
+    shell: Option<PendingShell>,
+    prompt: bool,
+}
+struct PendingShell {
+    reader: Box<dyn Read + Send>,
+    slave: Box<dyn portable_pty::SlavePty + Send>,
+    command: CommandBuilder,
+}
+pub fn start(
+    p: Profile,
+    pin: &Value,
+    secret: &str,
+    saved_password: Option<String>,
+    limit_agent: bool,
+) -> Result<Pending> {
+    ensure!(
+        pin["endpoint"] == p.endpoint() && pin["key"].is_string(),
+        "Verify the host key first."
+    );
+    let path = store::root()?.join(format!("{}.pub", Uuid::new_v4()));
+    // A public key only, under a synthetic alias. Removed on close. No endpoint or user identity.
+    let public = PinFile(path.clone());
+    let alg = s(pin, "algorithm");
+    let allowed = if alg == "ssh-rsa" {
+        "rsa-sha2-512,rsa-sha2-256"
+    } else {
+        alg
+    };
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut out = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .attributes(0x100)
+        .open(&path)?;
+    writeln!(out, "moonterm {} {}", alg, s(pin, "key"))?;
+    drop(out);
+    let identity = path.to_string_lossy().replace('\\', "/");
+    let args = vec![
+        "-p".to_owned(),
+        p.port.to_string(),
+        "-l".into(),
+        p.user.clone(),
+        "-oStrictHostKeyChecking=yes".into(),
+        "-oHostKeyAlias=moonterm".into(),
+        format!("-oUserKnownHostsFile=\"{identity}\""),
+        "-oGlobalKnownHostsFile=NUL".into(),
+        format!("-oHostKeyAlgorithms={allowed}"),
+        "-oUpdateHostKeys=no".into(),
+        "-oCheckHostIP=no".into(),
+        format!("-oConnectTimeout={}", p.options.timeout),
+        format!("-oServerAliveInterval={}", p.options.keep_alive),
+        format!("-oServerAliveCountMax={}", p.options.missed),
+        format!(
+            "-oCompression={}",
+            if p.options.compression { "yes" } else { "no" }
+        ),
+        format!(
+            "-oAddressFamily={}",
+            match p.options.family.as_str() {
+                "ipv4" => "inet",
+                "ipv6" => "inet6",
+                _ => "any",
+            }
+        ),
+        "-oNumberOfPasswordPrompts=1".into(),
+        "-oPermitLocalCommand=no".into(),
+        "-oClearAllForwardings=yes".into(),
+        "-oControlMaster=no".into(),
+        "-oControlPath=none".into(),
+        "-oForwardAgent=no".into(),
+    ];
+    let mut args = args;
+    if limit_agent && matches!(p.auth.as_str(), "agent" | "interactive") {
+        // Restrict agent offers to configured identities. Leave the agent and its keys untouched.
+        args.push("-oIdentitiesOnly=yes".into());
+    }
+    if p.auth == "key" {
+        ensure!(Path::new(&p.key).is_file(), "Private key not found.");
+        args.extend([
+            "-oIdentitiesOnly=yes".into(),
+            "-oPreferredAuthentications=publickey".into(),
+            "-i".into(),
+            p.key,
+        ]);
+    }
+    if p.auth == "password" {
+        ensure!(
+            !secret.is_empty() || saved_password.is_some(),
+            "Enter your password or use the OpenSSH prompt."
+        );
+        args.extend([
+            "-oPreferredAuthentications=password".into(),
+            "-oPubkeyAuthentication=no".into(),
+            "-oIdentityAgent=none".into(),
+        ]);
+    }
+    if secret.is_empty() && saved_password.is_none() && p.auth != "interactive" {
+        args.push("-oBatchMode=yes".into());
+    }
+    let mut shell = CommandBuilder::new(exe("ssh"));
+    let mut file_cmd = Command::new(exe("ssh"));
+    #[cfg(feature = "fixture")]
+    {
+        args.extend(["-F".into(), "none".into(), "-oIdentityAgent=none".into()]);
+    }
+    shell.args(&args);
+    file_cmd.args(&args);
+    shell.env("TERM", &p.options.term);
+    let mut environment = vec![];
+    if !secret.is_empty() || saved_password.is_some() {
+        let cipher = match saved_password {
+            Some(cipher) => {
+                ensure!(
+                    p.auth == "password" && secret.is_empty(),
+                    "Invalid saved login."
+                );
+                cipher
+            }
+            None => STANDARD.encode(store::protect(secret.as_bytes(), true)?),
+        };
+        for (k, v) in [
+            (
+                "SSH_ASKPASS",
+                std::env::current_exe()?.to_string_lossy().into_owned(),
+            ),
+            ("SSH_ASKPASS_REQUIRE", "force".into()),
+            ("DISPLAY", "moonterm".into()),
+            ("MOONTERM_METHOD", p.auth.clone()),
+            ("MOONTERM_ONESHOT", cipher),
+        ] {
+            shell.env(k, &v);
+            file_cmd.env(k, &v);
+            environment.push((k.to_owned(), v));
+        }
+    } else if p.auth == "interactive" {
+        file_cmd.arg("-oBatchMode=yes");
+    }
+    shell.args(["-tt", &p.host]);
+    file_cmd
+        .args(["-s", &p.host, "sftp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(NO_WINDOW)
+        .kill_on_drop(true);
+    let mut interactive = None;
+    let (master, input) = if p.transport != "sftp" {
+        let pair = portable_pty::native_pty_system().openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            pixel_height: 0,
+            pixel_width: 0,
+        })?;
+        let reader = pair.master.try_clone_reader()?;
+        let input = pair.master.take_writer()?;
+        interactive = Some(PendingShell {
+            reader,
+            slave: pair.slave,
+            command: shell,
+        });
+        (Some(Mutex::new(pair.master)), Some(Mutex::new(input)))
+    } else {
+        (None, None)
+    };
+    let link = Arc::new(Link {
+        command: args,
+        environment,
+        host: p.host,
+        master,
+        input,
+        killer: Mutex::new(None),
+        process: Mutex::new(None),
+        files: FileSlot::default(),
+        file_timeout: Duration::from_secs(p.options.timeout as u64 + 12),
+        opening_files: tokio::sync::Mutex::new(()),
+        combined: p.transport == "ssh",
+        closed: AtomicBool::new(false),
+        _pin: public,
+    });
+    Ok(Pending {
+        link,
+        shell: interactive,
+        prompt: p.auth == "interactive",
+        file_cmd: (p.transport == "sftp" || (p.transport == "ssh" && p.auth != "interactive"))
+            .then_some(file_cmd),
+    })
+}
+impl Pending {
+    pub async fn activate(
+        self,
+        app: AppHandle,
+        id: String,
+        pin: Value,
+        watch_terminal: Option<Profile>,
+    ) -> Result<Value> {
+        let Pending {
+            link,
+            shell,
+            file_cmd,
+            prompt,
+        } = self;
+        // An unsuccessful sign-in must not start a second authentication attempt.
+        // A server which explicitly rejects the SFTP subsystem can still offer a shell.
+        let files = if let Some(command) = file_cmd {
+            match link
+                .open_files(app.clone(), id.clone(), command, Some(pin.clone()))
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let message = e.to_string().to_ascii_lowercase();
+                    if message.contains("too many authentication failures") {
+                        bail!(SignInRejected("The server stopped sign-in after too many authentication attempts. Select Password or one specific key before trying again."));
+                    }
+                    if message.contains("permission denied")
+                        || message.contains("authentication failed")
+                        || message.contains("no supported authentication methods")
+                    {
+                        bail!(SignInRejected("SSH sign-in was refused. Check the username and sign-in method. MoonTerm did not retry."));
+                    }
+                    if link.combined
+                        && (message.contains("subsystem request failed")
+                            || message.contains("subsystem not found")
+                            || message.contains("subsystem disabled"))
+                    {
+                        json!({"fileError":"The server declined the SFTP subsystem. Terminal access is still available."})
+                    } else {
+                        return Err(e.context("Could not open the file channel. Check sign-in and server settings, or use SSH terminal only."));
+                    }
+                }
+            }
+        } else if prompt && link.combined {
+            json!({"fileError":"Interactive sign-in opens only the terminal. Retry SFTP separately if a configured key is available."})
+        } else {
+            json!({"terminalOnly":true})
+        };
+        if let Some(PendingShell {
+            mut reader,
+            slave,
+            command,
+        }) = shell
+        {
+            let mut child = {
+                let mut killer = link.killer.lock().unwrap();
+                ensure!(!link.closed.load(Ordering::SeqCst), "Connection canceled.");
+                let process = slave.spawn_command(command)?;
+                *killer = Some(process.clone_killer());
+                process
+            };
+            drop(slave);
+            let app = app.clone();
+            let id = id.clone();
+            let _ = app.emit(
+                "moon",
+                json!({"kind":"terminal","session":id,"fingerprint":pin["fingerprint"]}),
+            );
+            let weak = Arc::downgrade(&link);
+            let stream_app = app.clone();
+            let stream_id = id.clone();
+            thread::spawn(move || {
+                let mut buffer = [0u8; 16384];
+                while let Ok(n) = reader.read(&mut buffer) {
+                    if n == 0 {
+                        break;
+                    }
+                    if stream_app.emit("moon",json!({"kind":"data","session":stream_id,"bytes":STANDARD.encode(&buffer[..n])})).is_err(){break}
+                }
+            });
+            // ConPTY may retain its output pipe until the master is released. Wait for
+            // the ssh process independently so a refused login cannot look connected.
+            thread::spawn(move || {
+                let started = std::time::Instant::now();
+                let result = child.wait().ok().map(|s| s.exit_code()).unwrap_or(255);
+                if let Some(active) = weak.upgrade() {
+                    if active.closed.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    active.close();
+                    // A terminal-only connection has no SFTP success signal. An early exit
+                    // can also mean a transport failure, so do not blame the credentials.
+                    let mut reason = format!("OpenSSH exited with status {result}.");
+                    let mut review = false;
+                    if let Some(profile) = watch_terminal
+                        .filter(|_| result == 255 && started.elapsed() < Duration::from_secs(30))
+                    {
+                        match app
+                            .state::<crate::State>()
+                            .db(|db| Ok(json!(db.pause_login(&profile)?)))
+                        {
+                            Ok(Value::Bool(true)) => {
+                                review = true;
+                                reason.push_str(" Sign-in unconfirmed. Automatic login paused. Check the connection and account.");
+                            }
+                            Err(_) => {
+                                review = true;
+                                reason.push_str(" Sign-in unconfirmed. Could not save the pause. Check the connection and account.");
+                            }
+                            _ => {}
+                        }
+                    }
+                    let _ = app.emit(
+                        "moon",
+                        json!({"kind":"ended","session":id,"reason":reason,"review":review}),
+                    );
+                }
+            });
+        }
+        Ok(files)
+    }
+}
+impl Link {
+    pub async fn repair(self: &Arc<Self>, app: AppHandle, id: String) -> Result<Value> {
+        ensure!(
+            self.combined,
+            "Only combined SSH sessions have a separate file channel."
+        );
+        let mut cmd = Command::new(exe("ssh"));
+        cmd.args(&self.command)
+            .envs(self.environment.iter().map(|(k, v)| (k, v)));
+        if self.environment.is_empty() {
+            cmd.arg("-oBatchMode=yes");
+        }
+        cmd.args(["-s", &self.host, "sftp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(NO_WINDOW)
+            .kill_on_drop(true);
+        self.open_files(app, id, cmd, None).await
+    }
+    pub async fn measure(&self) -> Result<Value> {
+        let client = self.files.get().context("File channel unavailable.")?;
+        let start = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), client.canonicalize("."))
+            .await
+            .context("No SFTP reply within 10 seconds.")??;
+        Ok(json!({"ms":start.elapsed().as_micros() as f64/1000.0}))
+    }
+    async fn open_files(
+        self: &Arc<Self>,
+        app: AppHandle,
+        id: String,
+        mut file_cmd: Command,
+        pin: Option<Value>,
+    ) -> Result<Value> {
+        let link = self;
+        let _guard = link
+            .opening_files
+            .try_lock()
+            .context("A file channel is already starting.")?;
+        ensure!(!link.closed.load(Ordering::Acquire), "Session has ended.");
+        ensure!(
+            link.files.get().is_none(),
+            "File channel is already connected."
+        );
+        let mut client = file_cmd.spawn()?;
+        drop(file_cmd);
+        let stream = tokio::io::join(client.stdout.take().unwrap(), client.stdin.take().unwrap());
+        let stderr = client.stderr.take().unwrap();
+        let errors = tokio::spawn(async move {
+            let mut b = Vec::new();
+            let _ = stderr.take(32768).read_to_end(&mut b).await;
+            String::from_utf8_lossy(&b).trim().to_owned()
+        });
+        {
+            let mut process = link.process.lock().unwrap();
+            ensure!(!link.closed.load(Ordering::SeqCst), "Disconnected.");
+            *process = Some(client);
+        }
+        // A connection can serve transfers and multiple virtual files at once.
+        // Bound speculative reads of large procfs socket tables per open handle.
+        let config = russh_sftp::client::Config {
+            max_concurrent_reads: 4,
+            ..Default::default()
+        };
+        let opened = tokio::time::timeout(link.file_timeout, async {
+            let session = SftpSession::new_with_config(stream, config).await?;
+            session.set_timeout(40);
+            let home = session.canonicalize(".").await?.to_str()?.to_owned();
+            Ok::<_, anyhow::Error>((session, home))
+        })
+        .await;
+        let (session, home) = match opened {
+            Ok(Ok(open)) => open,
+            failed => {
+                if let Some(mut c) = link.process.lock().unwrap().take() {
+                    let _ = c.start_kill();
+                }
+                let message = tokio::time::timeout(Duration::from_secs(1), errors)
+                    .await
+                    .ok()
+                    .and_then(|x| x.ok())
+                    .unwrap_or_default();
+                if failed.is_err() {
+                    bail!(
+                        "SFTP did not respond within {} seconds.",
+                        link.file_timeout.as_secs()
+                    )
+                }
+                bail!("SFTP could not start. {message}")
+            }
+        };
+        ensure!(!link.closed.load(Ordering::Acquire), "Session has ended.");
+        *link.files.0.lock().unwrap() = Some(Arc::new(session));
+        let files_only = link.master.is_none();
+        if files_only {
+            let _=app.emit("moon",json!({"kind":"terminal","session":id,"fingerprint":pin.as_ref().context("Missing host key.")?["fingerprint"]}));
+        }
+        // Watch only our own child process. No network heartbeat or login retry.
+        let weak = Arc::downgrade(link);
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let Some(l) = weak.upgrade() else { break };
+                if l.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut child = l.process.lock().unwrap();
+                if let Some(status) = child.as_mut().and_then(|p| p.try_wait().ok().flatten()) {
+                    child.take();
+                    l.files.0.lock().unwrap().take();
+                    let kind = if files_only { "ended" } else { "fileEnded" };
+                    let reason =
+                        format!("SFTP closed with status {}.", status.code().unwrap_or(255));
+                    let _ = app.emit("moon", json!({"kind":kind,"session":id,"reason":reason}));
+                    break;
+                }
+            }
+        });
+        Ok(json!({"home":home}))
+    }
+}

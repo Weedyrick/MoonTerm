@@ -1,0 +1,686 @@
+.setup {
+  padding: 22px 25px;
+}
+.center {
+  max-width: 728px;
+  min-width: 0;
+}
+.hero {
+  height: 116px;
+}
+.transportPicker {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  padding: 0 16px;
+  background: var(--side);
+  border-bottom: 1px solid var(--line);
+}
+button.transport {
+  height: 50px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  border-radius: 0;
+  gap: 7px;
+  padding: 0;
+}
+button.transport:hover {
+  color: var(--soft);
+}
+button.transport.selected {
+  box-shadow: inset 0 -2px var(--accent);
+  background: linear-gradient(transparent, color-mix(in srgb, var(--accent) 10%, transparent));
+  color: var(--accent);
+  font-weight: 630;
+}
+.fields {
+  padding: 20px 28px 17px;
+  gap: 14px;
+}
+.transportFields,
+.optionBody {
+  display: grid;
+  min-width: 0;
+  gap: 13px;
+}
+.transportFields > .muted {
+  font-size: 12px;
+  margin-top: -6px;
+  overflow-wrap: anywhere;
+}
+.optionGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(133px, 1fr));
+  gap: 14px;
+}
+.rateField input,
+.optionGrid select {
+  width: 100%;
+  min-width: 0;
+}
+.extraOptions {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.extraOptions summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 24px;
+  font-weight: 550;
+}
+.extraOptions summary:hover,
+.extraOptions[open] summary,
+.fleetToggle.active {
+  color: var(--accent);
+}
+.extraOptions[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.optionBody {
+  padding: 13px 0 4px;
+  gap: 12px;
+}
+.optionBody .muted {
+  font-size: 12px;
+}
+.clearWarning {
+  display: flex;
+  align-items: center;
+  color: #edc38c;
+  background: #4d381c54;
+  border: 1px solid #88633266;
+  border-radius: 7px;
+  gap: 10px;
+  padding: 12px;
+  font-size: 12.5px;
+}
+[data-theme='light'] .clearWarning {
+  background: #fff4df;
+  color: #794000;
+}
+.formActions {
+  padding: 15px 28px;
+}
+.hint {
+  margin-top: 14px;
+}
+.savedGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  margin-top: 7px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--muted);
+}
+.savedGroup .icon {
+  width: 22px;
+  height: 22px;
+}
+.liveRate {
+  font-size: 11px;
+  white-space: pre;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+#pages.split.tile {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+#pages.split.tile.tile2 {
+  grid-template-rows: minmax(0, 1fr);
+}
+#pages.split.tile.tile3 .page:nth-child(1 of .page:not([hidden])) {
+  grid-row: span 2;
+}
+#pages.split .page.focused {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  outline: 1px solid var(--accent);
+  z-index: 1;
+}
+.sessionTab.dropTab {
+  box-shadow: inset 3px 0 var(--accent);
+  background: var(--tint);
+}
+.paneIdentity {
+  display: none;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 8px 0 13px;
+  height: 29px;
+  flex-shrink: 0;
+  color: var(--soft);
+  background: var(--side);
+  font-size: 11px;
+  font-weight: 580;
+}
+:is(.split, .expanded) .paneIdentity {
+  display: flex;
+}
+.focused .paneIdentity {
+  background: var(--tint);
+  color: var(--accent);
+}
+.paneIdentity.ended,
+.paneIdentity.alert .paneRate {
+  color: var(--red);
+}
+.paneIdentity .icon {
+  width: 22px;
+  height: 22px;
+  color: inherit;
+}
+.paneRate {
+  font: 10.5px var(--code);
+  color: var(--soft);
+  white-space: pre;
+}
+@container (max-width:395px) {
+  .paneRate {
+    display: none;
+  }
+}
+@media (max-height: 620px) {
+  .setup .hero {
+    height: 69px;
+  }
+  .hint {
+    margin-top: 6px;
+  }
+}
+.docBar > .tabLabel {
+  flex-shrink: 0;
+}
+.monitorButton svg {
+  color: var(--accent);
+}
+.fleetView {
+  --rx: var(--accent);
+  --tx: #8cb9ff;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  container-type: inline-size;
+  padding: 22px clamp(12px, 2vw, 36px) 40px;
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+[data-theme='light'] .fleetView {
+  --tx: #275dc1;
+}
+.fleetView > * {
+  max-width: 1670px;
+  margin-inline: auto;
+}
+.fleetView .red {
+  color: var(--red);
+}
+.fleetView .rx {
+  color: var(--rx);
+}
+.fleetView .tx {
+  color: var(--tx);
+}
+.fleetView .amber {
+  color: #eabe72;
+}
+.fleetView h1 {
+  font-size: 25px;
+  line-height: 1.3;
+  letter-spacing: -0.7px;
+  font-weight: 650;
+}
+.fleetView h2 {
+  font-size: 18px;
+  line-height: 1.4;
+  letter-spacing: -0.35px;
+  font-weight: 640;
+}
+.fleetView h3 {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.15px;
+  margin: 0;
+}
+.fleetHeading,
+.monitorTitle,
+.netControls,
+.metricsNav,
+.socketInfo,
+.detailLine,
+.trafficStats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fleetHeading {
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+.fleetHeading p {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.fleetHeading button {
+  font-size: 12px;
+}
+.fleetView .grow {
+  min-width: 0;
+}
+.fleetSummary,
+.detailCard {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.fleetView .netControls {
+  padding: 12px 15px;
+  flex-wrap: wrap;
+}
+.fleetView input,
+.fleetView select {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  background: var(--field);
+  color: var(--soft);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  max-width: 100%;
+}
+.fleetView select {
+  width: auto;
+  cursor: pointer;
+}
+.fleetView input {
+  flex: 1 1 200px;
+  min-width: 125px;
+}
+.fleetView input:focus,
+.fleetView select:focus-visible {
+  border-color: var(--accent);
+}
+.netControls button,
+.netActions button,
+.fleetView .iface {
+  font-size: 12px;
+  height: 28px;
+  border: 1px solid var(--edge);
+  padding: 0 9px;
+}
+.scrollGrid {
+  overflow: auto;
+  max-height: 500px;
+}
+.serverGrid {
+  max-height: min(31vh, 310px);
+}
+.fleetView table {
+  border-spacing: 0;
+  text-align: left;
+  width: 100%;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.fleetView table :is(td, th) {
+  border-top: 1px solid var(--line);
+  padding: 8px 12px;
+}
+.fleetView table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--side);
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 560;
+  line-height: 1.3;
+}
+.fleetView table td {
+  font: 11.5px/1.4 var(--code);
+  user-select: text;
+}
+.fleetView table tr:hover {
+  background: var(--hover);
+}
+.serverGrid tbody tr {
+  cursor: pointer;
+}
+.netTable tr.arrived {
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.netTable tr.arrived td:first-child {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.serverGrid tr.chosen {
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+}
+.serverGrid tr.chosen td:first-child {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.serverGrid .serverName {
+  display: flex;
+  justify-content: flex-start;
+  text-align: left;
+  min-width: 115px;
+  max-width: 245px;
+  padding: 0 3px;
+  height: auto;
+  color: var(--text);
+  font:
+    560 12.5px/1.55 Inter,
+    sans-serif;
+}
+.serverName small {
+  display: block;
+  color: var(--muted);
+  font-weight: 420;
+  font-size: 11px;
+}
+.serverName .dot:not(.online, .offlineDot) {
+  background: var(--quiet);
+}
+.netActions button {
+  font:
+    500 11px Inter,
+    sans-serif;
+  border: none;
+  padding: 0 6px;
+}
+.netActions button:first-child,
+.fleetView .iface.active {
+  color: var(--accent);
+}
+.fleetView .muted {
+  font-size: 12px;
+}
+.detailCard {
+  margin-top: 18px;
+}
+.monitorTitle {
+  justify-content: space-between;
+}
+.detailCard > .monitorTitle {
+  padding: 15px 18px 9px;
+}
+.metricsNav {
+  padding: 0 17px;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.metricsNav button {
+  height: 38px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 0;
+  color: var(--muted);
+}
+.metricsNav .chosen {
+  box-shadow: inset 0 -2px var(--accent);
+  color: var(--accent);
+}
+.trafficGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(264px, 1fr);
+  background: var(--line);
+  gap: 1px;
+}
+.trafficGrid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.plotCard,
+.resourceCard {
+  padding: 15px 19px 16px;
+  background: var(--panel);
+  min-width: 0;
+}
+.plotCard .monitorTitle {
+  flex-wrap: wrap;
+}
+.plotCard p.muted {
+  font-size: 11px;
+}
+.trafficStats {
+  gap: 28px;
+  margin: 15px 0 24px;
+}
+.trafficStats > div {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+}
+.statLabel {
+  font-weight: 630;
+  font-size: 10px;
+  letter-spacing: 0.8px;
+}
+.trafficStats strong {
+  font: 500 clamp(16px, 2.1cqw, 23px)/1.4 var(--code);
+  letter-spacing: -0.8px;
+}
+.netPlot {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  font-size: 10px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+.plotUnits,
+.plotTicks {
+  display: flex;
+  justify-content: space-between;
+}
+.plotUnits {
+  flex-direction: column;
+  text-align: right;
+  margin: -7px 0;
+}
+.plotArea {
+  height: 138px;
+  position: relative;
+  cursor: crosshair;
+}
+.plotArea svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.plotTicks {
+  grid-column: 2;
+}
+.plotTip {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  pointer-events: none;
+  background: var(--field);
+  font: 11px var(--code);
+  border: 1px solid var(--edge);
+  padding: 6px;
+  border-radius: 6px;
+}
+.resourceCard .monitorTitle {
+  margin: 4px 0 16px;
+}
+.gauge {
+  margin-bottom: 14px;
+  font-size: 12px;
+}
+.gauge strong {
+  font: 12px var(--code);
+}
+.gauge .muted {
+  font-size: 11px;
+}
+.gaugeLine {
+  height: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  margin: 6px 0;
+  background: var(--edge);
+}
+.gaugeLine > div {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.3s;
+}
+.detailLine {
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--soft);
+  margin: 6px 0;
+}
+.detailLine span:last-child {
+  font: 11px var(--code);
+}
+.monitorEmpty,
+.noRows {
+  text-align: center;
+  padding: 36px 12px 40px;
+}
+.monitorEmpty p {
+  font-size: 13px;
+  color: var(--muted);
+  max-width: 460px;
+  margin: 9px auto 16px;
+}
+.netMessage,
+.socketInfo,
+.netTable p {
+  padding: 9px 17px;
+  font-size: 12px;
+  background: var(--side);
+  overflow-wrap: anywhere;
+}
+.socketInfo {
+  padding-top: 1px;
+  color: var(--muted);
+  background: none;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.socketInfo span:first-child {
+  color: var(--text);
+}
+.netControls.bottom {
+  border-top: 1px solid var(--line);
+}
+@container (max-width:940px) {
+  .fleetView table :is(td, th) {
+    padding: 7px 8px;
+  }
+  .serverGrid .serverName {
+    max-width: 175px;
+  }
+  .trafficStats {
+    gap: 12px;
+  }
+}
+@container (max-width:740px) {
+  .trafficGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detailCard > .monitorTitle,
+  .metricsNav {
+    flex-wrap: wrap;
+  }
+  .detailCard > .monitorTitle .grow {
+    flex-basis: 100%;
+  }
+  .metricsNav {
+    padding-inline: 8px;
+  }
+  .metricsNav .muted {
+    padding: 5px 0;
+  }
+  .fleetHeading {
+    gap: 7px;
+  }
+  .fleetHeading .grow {
+    flex-basis: 100%;
+  }
+  .fleetHeading button {
+    padding: 0 8px;
+  }
+}
+@container (max-width:665px) {
+  .setup {
+    padding: 12px;
+  }
+  .fields,
+  .formActions {
+    padding: 12px 15px;
+  }
+  .fields {
+    gap: 12px;
+  }
+  .transportPicker {
+    padding: 0 5px;
+  }
+  .transportPicker .transport {
+    font-size: 11px;
+    flex-direction: column;
+    height: 56px;
+    gap: 3px;
+  }
+  .optionGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .hero {
+    height: 90px;
+  }
+  .docBar > .tabLabel {
+    padding-inline: 8px;
+  }
+}
+@container (max-width:405px) {
+  .transportPicker {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .transportPicker .transport {
+    height: 44px;
+    font-size: 10.5px;
+  }
+  .remoteBar .docBar > .tabLabel {
+    font-size: 0;
+    gap: 0;
+  }
+  .extraOptions .optionGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fields,
+  .formActions {
+    padding: 10px;
+  }
+}
+@media (max-height: 760px) {
+  .hero {
+    height: 88px;
+  }
+  .setup {
+    padding-block: 12px;
+  }
+  .hint {
+    margin-top: 9px;
+  }
+}
+@media (max-width: 840px) {
+  .liveRate,
+  .liveRate + .divider {
+    display: none;
+  }
+}
