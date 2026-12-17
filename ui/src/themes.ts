@@ -29,6 +29,13 @@ export const themes = [
     0,
   ),
   preset(
+    'ember',
+    'Ember',
+    false,
+    '151217 26202a f9f1ed ffb574 94c9ff 86e2bc ff899f f5d782 d3afff',
+    -145,
+  ),
+  preset(
     'eclipse',
     'Eclipse',
     false,

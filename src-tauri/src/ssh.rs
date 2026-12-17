@@ -516,6 +516,7 @@ impl Link {
         if let Some(mut child) = self.process.lock().unwrap().take() {
             let _ = child.start_kill();
         }
+        self.files.0.lock().unwrap().take();
         if let Some(mut killer) = self.killer.lock().unwrap().take() {
             let _ = killer.kill();
         }
@@ -915,20 +916,21 @@ impl Link {
             link.files.get().is_none(),
             "File channel is already connected."
         );
-        let mut client = file_cmd.spawn()?;
+        let (stream, stderr) = {
+            let mut process = link.process.lock().unwrap();
+            ensure!(!link.closed.load(Ordering::SeqCst), "Disconnected.");
+            let mut client = file_cmd.spawn()?;
+            let stream = tokio::io::join(client.stdout.take().unwrap(), client.stdin.take().unwrap());
+            let stderr = client.stderr.take().unwrap();
+            *process = Some(client);
+            (stream, stderr)
+        };
         drop(file_cmd);
-        let stream = tokio::io::join(client.stdout.take().unwrap(), client.stdin.take().unwrap());
-        let stderr = client.stderr.take().unwrap();
         let errors = tokio::spawn(async move {
             let mut b = Vec::new();
             let _ = stderr.take(32768).read_to_end(&mut b).await;
             String::from_utf8_lossy(&b).trim().to_owned()
         });
-        {
-            let mut process = link.process.lock().unwrap();
-            ensure!(!link.closed.load(Ordering::SeqCst), "Disconnected.");
-            *process = Some(client);
-        }
         // A connection can serve transfers and multiple virtual files at once.
         // Bound speculative reads of large procfs socket tables per open handle.
         let config = russh_sftp::client::Config {
@@ -962,8 +964,11 @@ impl Link {
                 bail!("SFTP could not start. {message}")
             }
         };
-        ensure!(!link.closed.load(Ordering::Acquire), "Session has ended.");
-        *link.files.0.lock().unwrap() = Some(Arc::new(session));
+        {
+            let mut files = link.files.0.lock().unwrap();
+            ensure!(!link.closed.load(Ordering::Acquire), "Session has ended.");
+            *files = Some(Arc::new(session));
+        }
         let files_only = link.master.is_none();
         if files_only {
             let _=app.emit("moon",json!({"kind":"terminal","session":id,"fingerprint":pin.as_ref().context("Missing host key.")?["fingerprint"]}));

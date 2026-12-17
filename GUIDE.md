@@ -2,6 +2,14 @@
 
 Double-click **MoonTerm.exe** to open the Windows x64 client. The application runs from a single executable. It uses the Microsoft Edge WebView2 Runtime and the Windows OpenSSH Client tools for SSH and SFTP. Session data stays in your Windows profile.
 
+## Workspace improvements in this source build
+
+- Open **Themes** and choose **Ember** for a dark background with amber highlights.
+- In **Saved**, combine terms such as `prod alex 22` to match the group, account and port together. Click the star in the search box to limit results to pinned sessions. Click it again to clear that filter. **Open tabs** also matches status words such as `draft` or `minimized`.
+- In split and tiled layouts, press **Ctrl+Shift+Page Down** or **Ctrl+Shift+Page Up** to cycle through visible panes in tab order.
+- In **Files**, combine the name filter with the entry type menu. Press **Esc** in the name field to reset both filters. With no entry selected, the footer totals the visible regular files without counting folder contents.
+- Network charts show separate receive and transmit peaks for the displayed samples. Hover over the live Linux rate in the status bar to check CPU, memory and root disk usage.
+
 ## Start here
 
 | To see or do this | Open |

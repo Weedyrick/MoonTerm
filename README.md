@@ -49,7 +49,7 @@ Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows 
 | [Files](GUIDE.md#files-and-permissions) | Dual-pane transfers, previews, remote text editing, conflict checks, Unix permissions, SHA-256 comparison and optional ClamAV scans. |
 | [Monitoring](GUIDE.md#monitor-your-linux-servers) | Compare network rates, CPU, RAM, load, storage, uptime and socket tables. Open **This PC** with **F7** for Windows hardware, adapters and connections. |
 | [Sessions](GUIDE.md#import-saved-profiles) | Review imports from MobaXterm, PuTTY, KiTTY, WinSCP and OpenSSH. Search portable folders, resolve duplicates and edit groups in bulk. |
-| [Workspace](GUIDE.md#arrange-your-tools) | Choose from 21 themes. Dock, resize, minimize or pop out tools, including the assistant. Switch between named layouts. |
+| [Workspace](GUIDE.md#arrange-your-tools) | Choose from 22 themes. Dock, resize, minimize or pop out tools, including the assistant. Switch between named layouts. |
 | [Optional AI](GUIDE.md#use-the-ai-assistant) | **F6** opens local Qwen, a notebook, a web reader and optional hosted Crowbot chat. Review hosted requests before sending. |
 
 ## What's new in 1.9.0

@@ -45,11 +45,41 @@ struct State {
     jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     vault: Mutex<()>,
 }
+// Disconnect removes the probe while SSH setup is in progress. Publish the
+// prepared link under the same lock so cancellation always sees one or the other.
+fn publish_connection(
+    keys: &Mutex<HashMap<String, Value>>,
+    id: &str,
+    expected: &Value,
+    publish: impl FnOnce(),
+) -> Result<()> {
+    let mut keys = keys.lock().unwrap();
+    ensure!(keys.get(id) == Some(expected), "Connection canceled.");
+    keys.remove(id);
+    publish();
+    Ok(())
+}
+
+#[test]
+fn canceled_connection_cannot_publish_or_consume_a_new_probe() {
+    let keys = Mutex::new(HashMap::new());
+    let old = json!({"endpoint":"old"});
+    let new = json!({"endpoint":"new"});
+    assert!(publish_connection(&keys, "id", &old, || panic!()).is_err());
+    keys.lock().unwrap().insert("id".into(), new.clone());
+    assert!(publish_connection(&keys, "id", &old, || panic!()).is_err());
+    let mut opened = false;
+    publish_connection(&keys, "id", &new, || opened = true).unwrap();
+    assert!(opened);
+    assert!(publish_connection(&keys, "id", &new, || panic!()).is_err());
+}
+
 impl State {
     fn shutdown(&self) {
         for (_, task) in self.probing.lock().unwrap().drain() {
             task.abort()
         }
+        self.keys.lock().unwrap().clear();
         for (_, job) in self.jobs.lock().unwrap().drain() {
             job.store(true, Ordering::Relaxed)
         }
@@ -288,7 +318,8 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                 .keys
                 .lock()
                 .unwrap()
-                .remove(&id)
+                .get(&id)
+                .cloned()
                 .context("Check the host key before connecting.")?;
             ensure!(
                 probe["state"] == "trusted" || m["verified"] == true,
@@ -328,11 +359,9 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                 saved_password,
                 m["limitAgent"] != false,
             )?;
-            state
-                .links
-                .lock()
-                .unwrap()
-                .insert(id.clone(), pending.link.clone());
+            publish_connection(&state.keys, &id, &probe, || {
+                state.links.lock().unwrap().insert(id.clone(), pending.link.clone());
+            })?;
             let watch_terminal = (profile.transport == "terminal"
                 && profile.auth != "interactive"
                 && (protect_retry || profile.options.login_mode == "auto"))

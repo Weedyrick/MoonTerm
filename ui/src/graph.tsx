@@ -39,7 +39,13 @@ export function Graph({ data, step = 1 }: { data: Pair[]; step?: number }) {
     count = Math.max(2, pts.length)
   const width = 630,
     h = 135
-  const top = Math.max(1024, ...pts.flatMap((p) => [p.rx, p.tx])) * 1.07
+  let rxPeak = 0,
+    txPeak = 0
+  for (const p of pts) {
+    rxPeak = Math.max(rxPeak, p.rx)
+    txPeak = Math.max(txPeak, p.tx)
+  }
+  const top = Math.max(1024, rxPeak, txPeak) * 1.07
   const base = 10 ** Math.floor(Math.log10(top))
   const ceiling = (Math.ceil((top / base) * 2) * base) / 2
   const ticks = [0, 1, 2, 3]
@@ -60,7 +66,8 @@ export function Graph({ data, step = 1 }: { data: Pair[]; step?: number }) {
         onMouseLeave={() => setHover(undefined)}
         onMouseMove={(event) => {
           const b = event.currentTarget.getBoundingClientRect()
-          const n = Math.round(((event.clientX - b.left) / b.width) * (count - 1)) - count + pts.length
+          const n =
+            Math.round(((event.clientX - b.left) / b.width) * (count - 1)) - count + pts.length
           setHover(n >= 0 ? n : undefined)
         }}
       >
@@ -115,10 +122,26 @@ export function Graph({ data, step = 1 }: { data: Pair[]; step?: number }) {
         </svg>
         {at && (
           <div className="plotTip">
-            <span className="rx">↓ {speed(at.rx)}</span> <span className="tx">↑ {speed(at.tx)}</span>
+            <span>
+              {hover === pts.length - 1
+                ? 'Latest'
+                : pts.length -
+                  1 -
+                  hover! +
+                  (pts.length - 1 - hover! === 1 ? ' sample ago' : ' samples ago')}{' '}
+            </span>
+            <span className="rx">↓ {speed(at.rx)}</span>{' '}
+            <span className="tx">↑ {speed(at.tx)}</span>
           </div>
         )}
       </div>
+      {pts.length > 0 && (
+        <div className="windowPeaks">
+          <strong>Peak</strong>
+          <span className="rx">↓ {speed(rxPeak)}</span>
+          <span className="tx">↑ {speed(txPeak)}</span>
+        </div>
+      )}
       <div className="plotTicks">
         <span>
           {pts.length} / {historyLength} samples

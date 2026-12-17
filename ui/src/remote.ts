@@ -236,6 +236,9 @@ class DocumentTab {
     this.draw()
     this.focus()
   }
+  refreshActions() {
+    this.draw()
+  }
   private draw() {
     const meta =
       this.file.type === 'text'
@@ -262,9 +265,11 @@ class DocumentTab {
       wrap.classList.toggle('active', this.wrapped)
       this.tools.append(wrap)
     }
-    this.tools.append(
-      btn('Download server copy', ArrowDownToLine, () => this.remote.files?.download(this.path)),
+    const download = btn('Download server copy', ArrowDownToLine, () =>
+      this.remote.files?.download(this.path),
     )
+    download.disabled = !this.remote.files
+    this.tools.append(download)
     if (this.file.type === 'text') {
       const action = this.readOnly
         ? btn('Edit file', Pencil, () => this.startEdit(), 'secondary small', 'Edit')
@@ -275,7 +280,7 @@ class DocumentTab {
             'primary small',
             this.saving ? 'Saving…' : 'Save',
           )
-      action.disabled = this.saving
+      action.disabled = this.saving || !this.remote.files
       this.tools.append(action)
     }
   }
@@ -287,6 +292,8 @@ class DocumentTab {
     }
     if (!this.remote.connected)
       throw new Error('Disconnected. Copy your edits before closing this file.')
+    const channel = this.remote.files
+    if (!channel) throw new Error('Reconnect SFTP before saving. Your edits are still open.')
     if (
       !(await confirmAction(
         'Save remote changes?',
@@ -296,6 +303,8 @@ class DocumentTab {
       ))
     )
       return
+    if (channel !== this.remote.files || !this.remote.connected)
+      throw new Error('The file connection changed. Review your edits and save again.')
     const doc = this.editor.state.doc
     const content = doc.sliceString(0, doc.length, this.file.eol === 'CRLF' ? '\r\n' : '\n')
     this.saving = true
@@ -669,18 +678,22 @@ export class Remote {
     if (this.node.closest('.focused') && kind(this.meter.profile) !== 'sftp') this.term.focus()
     document.fonts.load(this.prefs.fontSize + 'px "JetBrains Mono"').then(() => this.resize())
   }
+  private detachFiles() {
+    this.meter.canWatch = false
+    this.pcButton.disabled = true
+    const files = this.files
+    if (!files) return
+    this.restorePath = files.currentFolder()
+    this.files = undefined
+    this.docs.forEach((doc) => doc.refreshActions())
+    if (this.extra === files.pc) this.select()
+    files.dispose()
+    files.pc.remove()
+  }
   loseFiles(reason: string) {
     if (this.disposed || !this.connected) return
-    this.meter.canWatch = false
+    this.detachFiles()
     this.meter.stop()
-    this.pcButton.disabled = true
-    if (this.files) {
-      this.restorePath = this.files.currentFolder()
-      if (this.extra === this.files.pc) this.select()
-      this.files.dispose()
-      this.files.pc.remove()
-      this.files = undefined
-    }
     this.loss.hidden = false
     this.loss.replaceChildren(
       icon(WifiOff, 15),
@@ -735,6 +748,7 @@ export class Remote {
     this.files.pc.hidden = true
     this.node.append(this.files.pc)
     this.pcButton.disabled = false
+    this.docs.forEach((doc) => doc.refreshActions())
     this.filePane.replaceChildren(this.files.node)
     const files = this.files
     const start = this.restorePath || this.meter.profile.options?.directory || home
@@ -746,6 +760,7 @@ export class Remote {
         if (this.files !== files || !this.connected) return
         if (start === home) throw e
         await files.load(home)
+        if (this.files !== files || !this.connected) return
         toast('The requested SFTP folder was unavailable. Opened the server home folder.')
       }
     })
@@ -946,11 +961,12 @@ export class Remote {
       if (edit) existing.startEdit()
       return
     }
-    if (this.opening.has(path)) return
+    const files = this.files
+    if (!files || !this.connected || this.opening.has(path)) return
     this.opening.add(path)
     try {
       const preview = await call<Preview>('read', { session: this.id, path })
-      if (this.disposed) return
+      if (this.disposed || !this.connected || files !== this.files) return
       const doc = new DocumentTab(path, preview, this, edit)
       this.node.append(doc.node)
       this.bar.append(doc.tab)
@@ -1021,8 +1037,9 @@ export class Remote {
     this.loss.hidden = true
     this.pauseBar.hidden = true
     this.hints?.forgetNames()
-    this.meter.end(reason)
     this.connected = false
+    this.detachFiles()
+    this.meter.end(reason)
     // onData already ignores disconnected sessions. Keep xterm keyboard handling available for selection and copy.
     this.term.options.disableStdin = false
     this.filePane.replaceChildren(div('empty', icon(FolderOpen, 25), 'Disconnected'))

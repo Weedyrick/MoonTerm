@@ -64,6 +64,7 @@ import {
   type Props,
 } from './common'
 
+const fileOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 type Entry = {
   name: string
   type: 'dir' | 'file' | 'link' | 'special'
@@ -161,7 +162,13 @@ export async function transfer(session: string, upload: boolean, path: string, l
   try {
     const scan = guarded(upload)
     if (scan) startGuard(j.id, local, upload)
-    const result = await call(upload ? 'upload' : 'download', { session, path, job: j.id, local, scan })
+    const result = await call(upload ? 'upload' : 'download', {
+      session,
+      path,
+      job: j.id,
+      local,
+      scan,
+    })
     if (!result) {
       jobs.splice(jobs.indexOf(j), 1)
       return false
@@ -206,7 +213,11 @@ export class Files {
     inspect: (path, folder) => run(() => openSafety({ path, folder })),
   })
   readonly pc = this.local.node
+  private disposed = false
   dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    this.generation++
     this.local.destroy()
   }
   async download(path: string) {
@@ -245,6 +256,7 @@ export class Files {
       await this.load()
   }
   private path = field('text', 'Remote folder')
+  private typeFilter = el('select', 'entryType')
   private filter = field('search', 'Filter files')
   private list = div('entries')
   private summary = div('summary')
@@ -287,7 +299,8 @@ export class Files {
       )
       go.append(span('truncate', v))
       const row = div('row', go)
-      if (pinned) row.append(btn('Remove bookmark', X, () => set(bookmarks().filter((p) => p !== v))))
+      if (pinned)
+        row.append(btn('Remove bookmark', X, () => set(bookmarks().filter((p) => p !== v))))
       return row
     }
     const draw = () => {
@@ -340,7 +353,28 @@ export class Files {
       if (e.key === 'Enter') run(() => this.load(this.path.value))
       if (e.key === 'Escape') this.path.value = this.folder
     }
-    this.filter.oninput = () => this.render()
+    this.typeFilter.ariaLabel = 'Filter by entry type'
+    for (const [value, label] of Object.entries({
+      '': 'All',
+      dir: 'Folders',
+      file: 'Files',
+      link: 'Links',
+      special: 'Special',
+    }))
+      this.typeFilter.add(new Option(label, value))
+    const filterChanged = () => {
+      this.list.scrollTop = 0
+      this.render()
+    }
+    this.filter.oninput = filterChanged
+    this.typeFilter.onchange = filterChanged
+    this.filter.onkeydown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        this.filter.value = this.typeFilter.value = ''
+        filterChanged()
+      }
+    }
     this.path.onblur = () => (this.path.value = this.folder)
     const head = div(
       'fileTools',
@@ -369,6 +403,7 @@ export class Files {
     const controls = div(
       'fileFilter',
       div('inputIcon', icon(Search, 15), this.filter),
+      this.typeFilter,
       this.showHidden,
       sort,
     )
@@ -400,6 +435,7 @@ export class Files {
     this.render()
   }
   async load(path = this.folder || this.home) {
+    if (this.disposed) return
     const generation = ++this.generation
     this.loading = true
     this.node.classList.add('loading')
@@ -408,7 +444,7 @@ export class Files {
       if (generation !== this.generation) return
       if (result.path !== this.folder) {
         this.selected = undefined
-        this.filter.value = ''
+        this.filter.value = this.typeFilter.value = ''
         this.list.scrollTop = 0
       }
       this.folder = result.path
@@ -419,6 +455,7 @@ export class Files {
       this.selected = this.entries.find((e) => e.name === this.selected?.name)
       this.render()
     } catch (e) {
+      if (generation !== this.generation) return
       this.path.value = this.folder
       if (!this.folder)
         this.list.replaceChildren(
@@ -441,26 +478,40 @@ export class Files {
     this.showHidden.classList.toggle('active', this.hidden)
     this.showHidden.replaceChildren(icon(this.hidden ? Eye : EyeOff))
     this.showHidden.title = this.hidden ? 'Hide hidden files' : 'Show hidden files'
+    const type = this.typeFilter.value
+    this.typeFilter.classList.toggle('filtered', !!type)
     const sorted = this.entries
-      .filter((e) => (this.hidden || !e.name.startsWith('.')) && e.name.toLowerCase().includes(match))
+      .filter(
+        (e) =>
+          (!type || e.type === type) &&
+          (this.hidden || !e.name.startsWith('.')) &&
+          e.name.toLowerCase().includes(match),
+      )
       .sort(
         (a, b) =>
           Number(b.type === 'dir') - Number(a.type === 'dir') ||
           (this.reverse ? -1 : 1) *
             ((this.by === 'name' ? 0 : a[this.by] - b[this.by]) ||
-              a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })),
+              fileOrder.compare(a.name, b.name)),
       )
     if (this.selected && !sorted.includes(this.selected)) this.selected = undefined
-    this.count.textContent = sorted.length + (sorted.length === 1 ? ' item' : ' items')
+    const bytes = sorted.reduce((sum, e) => sum + (e.type === 'file' ? e.size : 0), 0)
+    this.count.textContent =
+      sorted.length + (sorted.length === 1 ? ' item' : ' items') + ' · ' + size(bytes)
+    this.count.title = 'Total size of visible regular files'
     const previousScroll = this.list.scrollTop
     this.list.replaceChildren()
     if (!sorted.length)
       this.list.append(
-        div('empty', icon(FolderOpen, 26), span('muted', match ? 'No matches' : 'No visible files')),
+        div(
+          'empty',
+          icon(FolderOpen, 26),
+          span('muted', match || type ? 'No matches' : 'No visible files'),
+        ),
       )
     let offset = 0
     const batch = () => {
-      for (const entry of sorted.slice(offset, offset + 300)) this.list.append(this.row(entry))
+      this.list.append(...sorted.slice(offset, offset + 300).map((entry) => this.row(entry)))
       offset += 300
     }
     this.list.onscroll = () => {
@@ -471,6 +522,12 @@ export class Files {
         batch()
     }
     batch()
+    while (
+      offset < sorted.length &&
+      this.list.clientHeight &&
+      this.list.scrollHeight < previousScroll + this.list.clientHeight
+    )
+      batch()
     this.list.scrollTop = previousScroll
     this.describe()
   }
@@ -497,7 +554,13 @@ export class Files {
       if (!this.loading) run(() => this.launch(e, false))
     }
     node.title =
-      e.name + '\n' + symbolic(e.mode) + '  ' + e.mode + '\n' + new Date(e.modified).toLocaleString()
+      e.name +
+      '\n' +
+      symbolic(e.mode) +
+      '  ' +
+      e.mode +
+      '\n' +
+      new Date(e.modified).toLocaleString()
     node.onclick = select
     node.ondblclick = launch
     node.onkeydown = (event) => {
@@ -608,7 +671,8 @@ export class Files {
   }
   private async rename(e: Entry) {
     const path = this.full(e)
-    if (this.inUse(path)) throw new Error('Close the open file tabs under this path before renaming it.')
+    if (this.inUse(path))
+      throw new Error('Close the open file tabs under this path before renaming it.')
     const name = await promptName('Rename', e.name, 'Rename')
     if (!name || name === e.name) return
     await this.op('rename', path, { name })
@@ -616,7 +680,8 @@ export class Files {
   }
   private async remove(e: Entry) {
     const path = this.full(e)
-    if (this.inUse(path)) throw new Error('Close the open file tabs under this path before deleting it.')
+    if (this.inUse(path))
+      throw new Error('Close the open file tabs under this path before deleting it.')
     if (
       !(await confirmAction(
         e.type === 'dir' ? 'Delete empty folder?' : 'Delete remote file?',

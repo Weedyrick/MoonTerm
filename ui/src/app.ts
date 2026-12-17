@@ -43,7 +43,15 @@ import {
   ChevronDown,
 } from 'lucide'
 import { openFleet, leaveFleet, fleetOpen, pcOpen } from './fleet'
-import { Activity as Pulse, Grid2X2, Star, Cable, PanelsTopLeft, Maximize2, Minimize2 } from 'lucide'
+import {
+  Activity as Pulse,
+  Grid2X2,
+  Star,
+  Cable,
+  PanelsTopLeft,
+  Maximize2,
+  Minimize2,
+} from 'lucide'
 import { palette, pickKey, editSnippet, expand, type Command, type Snippet } from './workspace'
 import { SquareDashed, Columns2, Rows2, LayoutTemplate, Braces, Command as Cmd } from 'lucide'
 import {
@@ -190,6 +198,16 @@ const tabCount = span('count')
 const library = btn('Saved sessions', Bookmark, () => switchList(false), 'libraryTab', 'Saved')
 const opened = btn('Open tabs', PanelTop, () => switchList(true), 'libraryTab', 'Open tabs')
 let viewTabs = false
+let pinnedOnly = false
+const pinFilter = btn(
+  'Show pinned sessions only',
+  Star,
+  () => {
+    pinnedOnly = !pinnedOnly
+    savedList()
+  },
+  'icon pinFilter',
+)
 const foldedGroups = new Set<string>()
 function switchList(open: boolean) {
   viewTabs = open
@@ -243,6 +261,7 @@ const shortcuts = [
   ['Minimize session tab', 'Ctrl+Shift+−'],
   ['Show only focused tool or tab', 'Ctrl+Shift+Enter'],
   ['Close session tab', 'Ctrl+Shift+W'],
+  ['Next / previous pane', 'Ctrl+Shift+PgDn / PgUp'],
   ['Switch session', 'Ctrl+Tab'],
   ['Show or hide sidebar', 'Ctrl+Shift+B'],
   ['Search sessions', 'Ctrl+Shift+K'],
@@ -351,7 +370,8 @@ function patchPrefs(p: Partial<Prefs>) {
     }
     if (
       Object.keys(p).some(
-        (k) => !['sidebarWidth', 'bookmarks', 'scanUploads', 'scanDownloads', 'favorites'].includes(k),
+        (k) =>
+          !['sidebarWidth', 'bookmarks', 'scanUploads', 'scanDownloads', 'favorites'].includes(k),
       )
     ) {
       tabs.forEach((t) => t.remote?.apply(prefs))
@@ -452,12 +472,26 @@ class Tab {
     btn('Edit connection', Pencil, () => this.showDetails(), 'small', 'Edit connection'),
   )
   readonly error = div('formError')
-  readonly connect = btn('Connect', null, () => this.form.requestSubmit(), 'primary connect', 'Connect')
-  readonly save = btn('Save session', BookmarkPlus, () => this.persist(), 'secondary', 'Save session')
+  readonly connect = btn(
+    'Connect',
+    null,
+    () => this.form.requestSubmit(),
+    'primary connect',
+    'Connect',
+  )
+  readonly save = btn(
+    'Save session',
+    BookmarkPlus,
+    () => this.persist(),
+    'secondary',
+    'Save session',
+  )
   readonly title = el('h1', '', 'New connection')
   readonly pageTitle = div('title')
   readonly setup = div('setup')
-  readonly reveal = btn('Show password', Eye, () => this.showSecret(this.secret.type === 'password'))
+  readonly reveal = btn('Show password', Eye, () =>
+    this.showSecret(this.secret.type === 'password'),
+  )
   profileId = crypto.randomUUID() as string
   name = ''
   method: Profile['auth'] = 'agent'
@@ -843,7 +877,8 @@ class Tab {
     }
     if (this.loginMode === 'auto' && !this.editedMode && p.auth === 'password' && !stored)
       this.loginMode = 'ask'
-    const interactive = this.method === 'interactive' || (this.method === 'key' && !!this.secret.value)
+    const interactive =
+      this.method === 'interactive' || (this.method === 'key' && !!this.secret.value)
     const checked =
       !interactive &&
       root &&
@@ -882,7 +917,9 @@ class Tab {
     this.savedBadge.hidden = this.forget.hidden = !stored
     this.remember.node.hidden = (stored && !this.secret.value) || (!stored && checked)
     if (this.remember.node.hidden) this.remember.box.checked = false
-    this.remember.node.lastChild!.textContent = stored ? 'Update saved password' : 'Remember on this PC'
+    this.remember.node.lastChild!.textContent = stored
+      ? 'Update saved password'
+      : 'Remember on this PC'
   }
   get wantsSave() {
     return (
@@ -973,7 +1010,9 @@ class Tab {
         ),
       )
     if (this.since)
-      this.error.append(btn('Connection details', ListChecks, () => this.details(), 'small', 'Details'))
+      this.error.append(
+        btn('Connection details', ListChecks, () => this.details(), 'small', 'Details'),
+      )
     this.error.hidden = false
   }
   async persist() {
@@ -1046,7 +1085,8 @@ class Tab {
   render() {
     const label =
       this.name ||
-      (this.remote && (kind(this.profile) === 'local' ? readable(this.profile) : this.profile.host)) ||
+      (this.remote &&
+        (kind(this.profile) === 'local' ? readable(this.profile) : this.profile.host)) ||
       'New session'
     this.tab.title = this.remote ? label + ' · ' + readable(this.profile) : label
     if (this.remote) {
@@ -1068,7 +1108,10 @@ class Tab {
     this.tab.classList.toggle('active', this === active)
     this.tab.classList.toggle('filesLost', this.drop && !!this.remote?.connected)
     const scheme = this.profile.options?.palette
-    this.tab.style.setProperty('--tab-color', scheme ? resolveTheme(scheme).accent : 'var(--accent)')
+    this.tab.style.setProperty(
+      '--tab-color',
+      scheme ? resolveTheme(scheme).accent : 'var(--accent)',
+    )
     this.identity.style.setProperty(
       '--tab-color',
       scheme ? resolveTheme(scheme).accent : 'var(--accent)',
@@ -1143,15 +1186,22 @@ class Tab {
   fileEnded(reason: string) {
     if (!this.remote?.connected) return
     this.drop = true
+    this.result = undefined
     this.events.record('SFTP disconnected. SSH terminal retained.', true)
     this.remote.loseFiles(reason)
     this.render()
   }
   private finishFiles() {
-    if (!this.result || !this.remote?.connected || this.drop || !fileMode(this.connection.transport))
+    if (
+      !this.result ||
+      !this.remote?.connected ||
+      this.drop ||
+      !fileMode(this.connection.transport)
+    )
       return
     const info = this.result
     this.result = undefined
+    this.drop = !info.home
     this.events.record(info.home ? 'SFTP ready' : 'SFTP unavailable', !info.home)
     this.remote.setFiles(info.home, info.fileError)
     this.render()
@@ -1168,6 +1218,9 @@ class Tab {
       this.finishFiles()
       toast('SFTP reconnected')
     } catch (e) {
+      if (session !== this.session || !this.remote?.connected) return
+      this.drop = true
+      this.render()
       this.events.record('File channel could not reconnect', true)
       throw e
     }
@@ -1180,7 +1233,8 @@ class Tab {
       this.since = performance.now()
       this.elapsed.textContent = '0 s'
       this.timer = window.setInterval(
-        () => (this.elapsed.textContent = Math.floor((performance.now() - this.since) / 1000) + ' s'),
+        () =>
+          (this.elapsed.textContent = Math.floor((performance.now() - this.since) / 1000) + ' s'),
         500,
       )
     }
@@ -1190,7 +1244,10 @@ class Tab {
     if (!value) this.syncPassword()
     this.connect.disabled = false
     if (!value && ['serial', 'local'].includes(this.connection.transport)) this.port.disabled = true
-    this.connect.replaceChildren(value ? 'Cancel' : 'Connect', icon(value ? LoaderCircle : ArrowRight))
+    this.connect.replaceChildren(
+      value ? 'Cancel' : 'Connect',
+      icon(value ? LoaderCircle : ArrowRight),
+    )
     if (!value) this.connection.resetButton()
     this.connect.classList.toggle('waiting', value)
     this.connect.onclick = (e) => {
@@ -1235,7 +1292,9 @@ class Tab {
       el(
         'b',
         '',
-        changed ? 'Host key changed · Connection stopped' : 'Verify server identity · ' + probe.endpoint,
+        changed
+          ? 'Host key changed · Connection stopped'
+          : 'Verify server identity · ' + probe.endpoint,
       ),
       span(
         '',
@@ -1261,7 +1320,13 @@ class Tab {
       content.append(
         div(
           'row',
-          btn('Trust and connect', ShieldCheck, () => resolve(true), 'primary', 'Trust and connect'),
+          btn(
+            'Trust and connect',
+            ShieldCheck,
+            () => resolve(true),
+            'primary',
+            'Trust and connect',
+          ),
           btn('Reject', X, () => resolve(false), 'secondary', 'Reject'),
         ),
       )
@@ -1327,7 +1392,10 @@ class Tab {
       this.secret.value = ''
       this.showSecret(false)
       const info = await promise
-      if (session !== this.session) return
+      if (session !== this.session) {
+        post('disconnect', { session })
+        return
+      }
       this.loginRejected = false
       if (deferSave && !info.fileError) {
         try {
@@ -1407,7 +1475,9 @@ class Tab {
   mount(fingerprint: string) {
     if (this.remote) return
     this.fingerprint = fingerprint
-    this.events.record(this.connection.transport === 'sftp' ? 'File session opened' : 'Terminal opened')
+    this.events.record(
+      this.connection.transport === 'sftp' ? 'File session opened' : 'Terminal opened',
+    )
     this.setup.remove()
     this.meter = new Activity(
       this.session,
@@ -1439,7 +1509,8 @@ class Tab {
       secure(this.connection.transport) ? () => this.reconnect(true, true) : undefined,
     )
     this.files =
-      this.connection.transport === 'sftp' || (prefs.fileSidebar && fileMode(this.connection.transport))
+      this.connection.transport === 'sftp' ||
+      (prefs.fileSidebar && fileMode(this.connection.transport))
     this.page.append(this.identity, this.remote.node)
     this.render()
     if (active === this) side()
@@ -1455,7 +1526,13 @@ function markMinimized(tab: Tab, value: boolean) {
   if (value) {
     tab.page.hidden = true
     const name = tab.name || tab.profile.host || 'New session'
-    const b = btn('Restore tab ' + name, Terminal, () => select(tab), 'restoreChip restoreSession', name)
+    const b = btn(
+      'Restore tab ' + name,
+      Terminal,
+      () => select(tab),
+      'restoreChip restoreSession',
+      name,
+    )
     tab.restoreButton?.remove()
     tab.restoreButton = b
     $('#shelf').append(b)
@@ -1489,7 +1566,10 @@ function minimizeTab(tab: Tab) {
   if (tab === expanded) expanded = undefined
   grid = grid.filter((t) => t !== tab)
   const next =
-    (!current ? active : undefined) || fallback || grid[0] || tabs.find((t) => t !== tab && !t.minimized)
+    (!current ? active : undefined) ||
+    fallback ||
+    grid[0] ||
+    tabs.find((t) => t !== tab && !t.minimized)
   if (grid.length < 2) {
     grid = []
     if (!partner) expanded = undefined
@@ -1529,7 +1609,9 @@ function duplicate(tab: Tab) {
   newTab({
     ...p,
     id: crypto.randomUUID(),
-    options: p.options ? { ...p.options, loginMode: p.user === 'root' ? 'ask' : 'inherit' } : undefined,
+    options: p.options
+      ? { ...p.options, loginMode: p.user === 'root' ? 'ask' : 'inherit' }
+      : undefined,
   })
 }
 function showFleet(tab = active, start = false) {
@@ -1570,7 +1652,11 @@ function select(tab: Tab, focus = true) {
 
   active = tab
   for (const t of tabs) {
-    t.page.hidden = expanded ? tab !== t : grid.length ? !grid.includes(t) : t !== tab && t !== partner
+    t.page.hidden = expanded
+      ? tab !== t
+      : grid.length
+        ? !grid.includes(t)
+        : t !== tab && t !== partner
     t.page.classList.toggle('focused', t === tab)
     t.expand.replaceChildren(icon(expanded === t ? Minimize2 : Maximize2, 14))
     t.tab.classList.toggle('partner', t === partner || (t !== tab && grid.includes(t)))
@@ -1642,7 +1728,10 @@ function setupRoot(p: Profile) {
   const prior = separate
     ? profiles.find(
         (old) =>
-          old.user === 'root' && old.host === p.host && old.port === p.port && kind(old) === kind(p),
+          old.user === 'root' &&
+          old.host === p.host &&
+          old.port === p.port &&
+          kind(old) === kind(p),
       )
     : p
   const base = prior ?? p
@@ -1761,7 +1850,18 @@ async function openSaved(id: string, action: 'open' | 'new' | 'edit' | 'prompt' 
   await tab.start(true)
 }
 function savedList() {
-  const q = search.value.toLowerCase()
+  const q = search.value.trim().toLowerCase()
+  const words = q.split(/\s+/)
+  const matchesSearch = (...fields: string[]) => {
+    if (!q) return true
+    const text = fields.join(' ').toLowerCase()
+    return words.every((word) => text.includes(word))
+  }
+  pinFilter.hidden = viewTabs
+  pinFilter.ariaPressed = String(pinnedOnly)
+  pinFilter.title = pinFilter.ariaLabel = pinnedOnly
+    ? 'Show all sessions'
+    : 'Show pinned sessions only'
   library.classList.toggle('active', !viewTabs)
   opened.classList.toggle('active', viewTabs)
   library.setAttribute('aria-pressed', String(!viewTabs))
@@ -1775,7 +1875,7 @@ function savedList() {
     for (const [i, t] of tabs.entries()) {
       const name = t.name || t.profile.host || 'New session'
       const endpoint = t.profile.host ? readable(t.profile) : transports[t.connection.transport][3]
-      if (q && !(name + ' ' + endpoint).toLowerCase().includes(q)) continue
+
       const status = t.minimized
         ? 'Minimized'
         : t.remote
@@ -1785,6 +1885,7 @@ function savedList() {
           : t.connecting
             ? 'Connecting'
             : 'Draft'
+      if (!matchesSearch(name, endpoint, status, t.profile.options?.group || '')) continue
       const b = btn('Focus ' + name, null, () => select(t), 'profileBtn')
       b.append(
         span('numberKey', String(i + 1)),
@@ -1810,14 +1911,22 @@ function savedList() {
         ),
       )
     }
+    tabCount.textContent = String(saved.children.length)
     if (!saved.children.length) saved.append(div('empty', 'No matching tabs'))
     return
   }
   const shown = profiles
-    .filter((p) =>
-      [p.name, p.host, p.user, p.options?.group || '', transports[kind(p)][3]].some((v) =>
-        v.toLowerCase().includes(q),
-      ),
+    .filter(
+      (p) =>
+        (!pinnedOnly || p.options?.favorite) &&
+        matchesSearch(
+          p.name,
+          p.host,
+          p.user,
+          String(p.port),
+          p.options?.group || '',
+          transports[kind(p)][3],
+        ),
     )
     .sort(
       (a, b) =>
@@ -1825,19 +1934,27 @@ function savedList() {
         (a.options?.group || '').localeCompare(b.options?.group || '') ||
         a.name.localeCompare(b.name),
     )
-  tally.textContent = String(profiles.length)
+  tally.textContent = String(shown.length)
   saved.replaceChildren()
   if (!shown.length) {
     saved.append(
       div(
         'empty',
         div('emptySign', icon(Bookmark, 22)),
-        el('b', '', q ? 'No matching sessions' : 'No saved sessions'),
+        el(
+          'b',
+          '',
+          pinnedOnly ? 'No matching pins' : q ? 'No matching sessions' : 'No saved sessions',
+        ),
         span(
           'muted',
-          q ? 'Try a different search.' : 'Find sessions saved in another app, or create a new one.',
+          pinnedOnly
+            ? 'Clear the star filter to see all sessions.'
+            : q
+              ? 'Try a different search.'
+              : 'Find sessions saved in another app, or create a new one.',
         ),
-        ...(q
+        ...(q || pinnedOnly
           ? []
           : [
               btn(
@@ -1851,148 +1968,148 @@ function savedList() {
       ),
     )
   }
-  let prior = ''
-  for (const profile of shown) {
-    const group = profile.options?.favorite ? 'Pinned' : profile.options?.group || 'Ungrouped'
-    const section = (profile.options?.favorite ? '*' : '-') + group
-    if (section !== prior) {
-      const matches = shown.filter((p) =>
-        profile.options?.favorite
-          ? p.options?.favorite
-          : !p.options?.favorite && p.options?.group === profile.options?.group,
+  const online = new Set(tabs.filter((t) => t.remote?.connected).map((t) => t.profileId))
+  const sections = new Map<string, Profile[]>()
+  for (const p of shown) {
+    const key = p.options?.favorite ? '*Pinned' : '-' + (p.options?.group || 'Ungrouped')
+    if (!sections.has(key)) sections.set(key, [])
+    sections.get(key)!.push(p)
+  }
+  for (const [section, matches] of sections) {
+    const group = section.slice(1)
+    const groupBtn = btn(
+      'Toggle ' + group,
+      foldedGroups.has(section) && !q ? ChevronRight : ChevronDown,
+      () => {
+        if (foldedGroups.has(section)) foldedGroups.delete(section)
+        else foldedGroups.add(section)
+        savedList()
+      },
+      'groupToggle grow',
+      group,
+    )
+    groupBtn.ariaExpanded = String(!!q || !foldedGroups.has(section))
+    const head = div('savedGroup', groupBtn, span('muted', String(matches.length)))
+    if (matches.length > 1)
+      head.append(
+        btn('Open group in disconnected tabs', PanelsTopLeft, () => {
+          for (const p of matches) newTab(p)
+        }),
       )
-      const groupBtn = btn(
-        'Toggle ' + group,
-        foldedGroups.has(section) && !q ? ChevronRight : ChevronDown,
-        () => {
-          if (foldedGroups.has(section)) foldedGroups.delete(section)
-          else foldedGroups.add(section)
-          savedList()
-        },
-        'groupToggle grow',
-        group,
-      )
-      groupBtn.ariaExpanded = String(!!q || !foldedGroups.has(section))
-      const head = div('savedGroup', groupBtn, span('muted', String(matches.length)))
-      if (matches.length > 1)
-        head.append(
-          btn('Open group in disconnected tabs', PanelsTopLeft, () => {
-            for (const p of matches) newTab(p)
-          }),
-        )
-      saved.append(head)
-    }
-    prior = section
+    saved.append(head)
     if (!q && foldedGroups.has(section)) continue
-    const open = () => openSaved(profile.id)
-    const remove = async () => {
-      if (
-        !(await confirmAction(
-          'Remove saved session?',
-          'Remove ' +
-            profile.name +
-            ' from this PC? Open tabs and verified host keys will stay in place.',
-          'Remove',
-          true,
-        ))
-      )
-        return
-      profiles = await call('deleteProfile', { profile })
-      await syncLogins()
-    }
-    const more = btn('Session actions', Ellipsis, () =>
-      menu(
-        more,
-        item('Open in new tab', Plus, () => openSaved(profile.id, 'new')),
-        ...(secure(kind(profile))
-          ? [
-              item('Show sign-in', LockKeyhole, () => openSaved(profile.id, 'prompt')),
-              item('Set up root login', ShieldCheck, () => setupRoot(profile)),
-              ...(profile.user === 'root' && opening(profile) === 'connect'
-                ? [item('Ask before root login', UserRound, () => askOnOpen(profile))]
-                : []),
-              item('Edit connection', Settings2, () => openSaved(profile.id, 'edit')),
-              item('Edit login', KeyRound, () => savedLogins(profile.id)),
-            ]
-          : []),
-        item('Duplicate as new profile', Copy, () =>
-          newTab({
-            ...profile,
-            id: crypto.randomUUID(),
-            name: profile.name + ' copy',
-            options: profile.options
-              ? { ...profile.options, loginMode: profile.user === 'root' ? 'ask' : 'inherit' }
-              : undefined,
+    for (const profile of matches) {
+      const open = () => openSaved(profile.id)
+      const remove = async () => {
+        if (
+          !(await confirmAction(
+            'Remove saved session?',
+            'Remove ' +
+              profile.name +
+              ' from this PC? Open tabs and verified host keys will stay in place.',
+            'Remove',
+            true,
+          ))
+        )
+          return
+        profiles = await call('deleteProfile', { profile })
+        await syncLogins()
+      }
+      const more = btn('Session actions', Ellipsis, () =>
+        menu(
+          more,
+          item('Open in new tab', Plus, () => openSaved(profile.id, 'new')),
+          ...(secure(kind(profile))
+            ? [
+                item('Show sign-in', LockKeyhole, () => openSaved(profile.id, 'prompt')),
+                item('Set up root login', ShieldCheck, () => setupRoot(profile)),
+                ...(profile.user === 'root' && opening(profile) === 'connect'
+                  ? [item('Ask before root login', UserRound, () => askOnOpen(profile))]
+                  : []),
+                item('Edit connection', Settings2, () => openSaved(profile.id, 'edit')),
+                item('Edit login', KeyRound, () => savedLogins(profile.id)),
+              ]
+            : []),
+          item('Duplicate as new profile', Copy, () =>
+            newTab({
+              ...profile,
+              id: crypto.randomUUID(),
+              name: profile.name + ' copy',
+              options: profile.options
+                ? { ...profile.options, loginMode: profile.user === 'root' ? 'ask' : 'inherit' }
+                : undefined,
+            }),
+          ),
+          item('Copy address', ClipboardList, () => {
+            copy(readable(profile), 'Address copied')
           }),
-        ),
-        item('Copy address', ClipboardList, () => {
-          copy(readable(profile), 'Address copied')
-        }),
-        item(
-          profile.options?.favorite ? 'Unpin session' : 'Pin session',
-          profile.options?.favorite ? StarOff : Star,
-          async () => {
-            profiles = await call('saveProfile', {
-              profile: {
-                ...profile,
-                options: { ...profile.options, favorite: !profile.options?.favorite },
-              },
-            })
+          item(
+            profile.options?.favorite ? 'Unpin session' : 'Pin session',
+            profile.options?.favorite ? StarOff : Star,
+            async () => {
+              profiles = await call('saveProfile', {
+                profile: {
+                  ...profile,
+                  options: { ...profile.options, favorite: !profile.options?.favorite },
+                },
+              })
+              savedList()
+            },
+          ),
+          item('Edit name and group', Pencil, async () => {
+            const p = { ...profile }
+            if (!(await nameSession(p))) return
+            profiles = await call('saveProfile', { profile: p })
             savedList()
-          },
+          }),
+          item('Remove', Trash2, remove, true),
         ),
-        item('Edit name and group', Pencil, async () => {
-          const p = { ...profile }
-          if (!(await nameSession(p))) return
-          profiles = await call('saveProfile', { profile: p })
-          savedList()
-        }),
-        item('Remove', Trash2, remove, true),
-      ),
-    )
-    const row = div(
-      'profile',
-      btn(
-        'Open ' + profile.name,
-        profile.options?.favorite ? Star : transports[kind(profile)][1],
-        open,
-        'profileBtn',
-      ),
-      more,
-    )
-    row
-      .querySelector('button')!
-      .append(div('grow', div('truncate', profile.name), div('truncate muted', readable(profile))))
-    if (secure(kind(profile)) && profile.options?.loginMode === 'review') {
-      const paused = span('rootState review', 'Review')
-      paused.title = 'Automatic login paused after a refusal'
-      row.querySelector('button')!.append(paused)
-    } else if (
-      profile.user === 'root' &&
-      profile.options?.loginMode === 'auto' &&
-      (profile.auth !== 'password' || hasPassword(profile))
-    ) {
-      const mark = span('rootState', 'Auto')
-      mark.title = 'Automatic root login on click'
-      row.querySelector('button')!.append(mark)
+      )
+      const row = div(
+        'profile',
+        btn(
+          'Open ' + profile.name,
+          profile.options?.favorite ? Star : transports[kind(profile)][1],
+          open,
+          'profileBtn',
+        ),
+        more,
+      )
+      row
+        .querySelector('button')!
+        .append(
+          div('grow', div('truncate', profile.name), div('truncate muted', readable(profile))),
+        )
+      if (secure(kind(profile)) && profile.options?.loginMode === 'review') {
+        const paused = span('rootState review', 'Review')
+        paused.title = 'Automatic login paused after a refusal'
+        row.querySelector('button')!.append(paused)
+      } else if (
+        profile.user === 'root' &&
+        profile.options?.loginMode === 'auto' &&
+        (profile.auth !== 'password' || hasPassword(profile))
+      ) {
+        const mark = span('rootState', 'Auto')
+        mark.title = 'Automatic root login on click'
+        row.querySelector('button')!.append(mark)
+      }
+      if (hasPassword(profile)) {
+        const badge = span('savedIndicator', icon(LockKeyhole, 13))
+        badge.title = 'Password saved for this session'
+        row.querySelector('button')!.append(badge)
+      }
+      row.dataset.profile = profile.id
+      row.classList.toggle('onlineProfile', online.has(profile.id))
+      saved.append(row)
     }
-    if (hasPassword(profile)) {
-      const badge = span('savedIndicator', icon(LockKeyhole, 13))
-      badge.title = 'Password saved for this session'
-      row.querySelector('button')!.append(badge)
-    }
-    row.dataset.profile = profile.id
-    row.classList.toggle(
-      'onlineProfile',
-      tabs.some((t) => t.remote?.connected && t.profileId === profile.id),
-    )
-    saved.append(row)
   }
 }
 let priorTabState = ''
 function refreshList() {
   const state = tabs
-    .map((t) => [t.profileId, t.name, t.remote?.connected, t.connecting, active === t].join('|'))
+    .map((t) =>
+      [t.profileId, t.name, t.minimized, t.remote?.connected, t.connecting, active === t].join('|'),
+    )
     .join(';')
   if (priorTabState !== state) {
     priorTabState = state
@@ -2003,7 +2120,8 @@ function side() {
   const t = active
   const switches = $('#sides')
   switches.replaceChildren()
-  const displayFiles = !t.minimized && !!t.remote && fileMode(t.connection.transport) && !fleetOpen()
+  const displayFiles =
+    !t.minimized && !!t.remote && fileMode(t.connection.transport) && !fleetOpen()
   if (displayFiles) {
     switches.append(
       btn(
@@ -2122,7 +2240,15 @@ function rate() {
       speed(current?.tx)
     : 'Session ended'
   el.title = live
-    ? 'Linux server · all interfaces except loopback'
+    ? [
+        'Linux server · all interfaces except loopback',
+        'CPU ' + pct(a.host.latest?.cpu),
+        'Memory ' + pct(a.host.latest?.memory),
+        'Root disk ' + pct(a.host.latest?.disk),
+        a.alert,
+      ]
+        .filter(Boolean)
+        .join('\n')
     : 'MoonTerm payload · terminal, blocks and file transfers'
 }
 onActivity(rate)
@@ -2202,6 +2328,12 @@ function toggle() {
   collapsed = !collapsed
   side()
   active.remote?.focus()
+}
+function cyclePane(direction: number) {
+  const panes = tabs.filter((t) => !t.page.hidden)
+  const index = panes.indexOf(active)
+  if (index < 0 || panes.length < 2) return
+  select(panes[(index + direction + panes.length) % panes.length])
 }
 function tile() {
   if (active.minimized) select(active)
@@ -2341,7 +2473,9 @@ async function saveLayout(given?: string, replace = false) {
   layouts = await call('layouts', { layouts: [next, ...rest] })
   selectDesk(desk.id)
   toast(
-    prefs.startup === 'restore' ? 'Saved ' + name + ' · Opens disconnected on launch' : 'Saved ' + name,
+    prefs.startup === 'restore'
+      ? 'Saved ' + name + ' · Opens disconnected on launch'
+      : 'Saved ' + name,
   )
   return true
 }
@@ -2404,7 +2538,8 @@ function workspaces() {
   let close: () => void
   function draw() {
     list.replaceChildren()
-    if (!layouts.length) list.append(div('deskEmpty', 'No layouts yet. Name your first layout above.'))
+    if (!layouts.length)
+      list.append(div('deskEmpty', 'No layouts yet. Name your first layout above.'))
     for (const [i, l] of layouts.entries()) {
       const first = i === 0 && prefs.startup === 'restore'
       const n = l.desk?.open.length || 0
@@ -2448,7 +2583,8 @@ function workspaces() {
           async () => {
             yes.disabled = true
             try {
-              if (remove) layouts = await call('layouts', { layouts: layouts.filter((x) => x !== l) })
+              if (remove)
+                layouts = await call('layouts', { layouts: layouts.filter((x) => x !== l) })
               else await saveLayout(l.name, true)
               draw()
             } finally {
@@ -2474,7 +2610,9 @@ function workspaces() {
             if (!name || name === l.name) return
             if (
               name.length > 80 ||
-              layouts.some((other) => other !== l && other.name.toLowerCase() === name.toLowerCase())
+              layouts.some(
+                (other) => other !== l && other.name.toLowerCase() === name.toLowerCase(),
+              )
             )
               return toast('Choose a unique name up to 80 characters.', true)
             layouts = await call('layouts', {
@@ -2571,6 +2709,10 @@ function commands() {
       'Ctrl+Shift+M',
     )
   add('Duplicate session', () => duplicate(active), 'Action', 'Ctrl+Shift+T')
+  if (!expanded && (grid.length || partner)) {
+    add('Focus next pane', () => cyclePane(1), 'Layout', 'Ctrl+Shift+PgDn')
+    add('Focus previous pane', () => cyclePane(-1), 'Layout', 'Ctrl+Shift+PgUp')
+  }
   add('Tile up to four sessions', tile, 'Layout', 'Ctrl+Shift+G')
   for (const t of Object.keys(transports) as (keyof typeof transports)[])
     add('New ' + transports[t][3], () => newTab().connection.choose(t), 'Connect')
@@ -2596,17 +2738,25 @@ function commands() {
   if (grid.length || partner) add('Balance panes', () => balance(), 'Layout')
   add('New snippet', () => snippet(), 'Snippets')
   if (active.remote) {
-    if (active.connection.transport !== 'sftp') add('Terminal', () => active.remote?.select(), 'Pane')
+    if (active.connection.transport !== 'sftp')
+      add('Terminal', () => active.remote?.select(), 'Pane')
     if (['ssh', 'terminal'].includes(active.connection.transport))
       add('Command blocks', () => active.remote?.showBlocks(), 'Pane', 'Ctrl+Shift+J')
-    if (active.remote.files) add('Dual-pane file transfer', () => active.remote?.showLocal(), 'Pane')
+    if (active.remote.files)
+      add('Dual-pane file transfer', () => active.remote?.showLocal(), 'Pane')
     if (active.remote.files)
       add('Refresh remote files', () => active.remote?.files?.load(), 'Files', 'F5')
-    for (const [path, doc] of active.remote.docs) add(path, () => active.remote?.select(doc), 'File')
+    for (const [path, doc] of active.remote.docs)
+      add(path, () => active.remote?.select(doc), 'File')
   }
   add('Search saved sessions', showSearch)
   add('Saved logins · change usernames or sign-in methods', () => savedLogins(), 'Connect')
-  add('Import profiles · MobaXterm, PuTTY, KiTTY, WinSCP, OpenSSH', migrate, 'Connect', 'Ctrl+Shift+U')
+  add(
+    'Import profiles · MobaXterm, PuTTY, KiTTY, WinSCP, OpenSSH',
+    migrate,
+    'Connect',
+    'Ctrl+Shift+U',
+  )
   add('Paste session addresses', importList, 'Connect')
   add(
     'Search open tabs',
@@ -2618,7 +2768,12 @@ function commands() {
     'Tab',
   )
   add('Host key dashboard', hostKeys)
-  add('ClamAV · scan local files and folders, install and update', () => openSafety(), 'Files', 'F9')
+  add(
+    'ClamAV · scan local files and folders, install and update',
+    () => openSafety(),
+    'Files',
+    'F9',
+  )
   add('Calculate SHA-256 checksum', () => openSafety(), 'Files')
   if (active.remote?.files)
     add('SFTP folder bookmarks and history', () => active.remote?.files?.places(), 'Files')
@@ -2669,7 +2824,13 @@ function commands() {
   palette(actions)
 }
 function init() {
-  const create = btn('New session (Ctrl+Shift+N)', Plus, () => newTab(), 'primary new', 'New session')
+  const create = btn(
+    'New session (Ctrl+Shift+N)',
+    Plus,
+    () => newTab(),
+    'primary new',
+    'New session',
+  )
   search.oninput = savedList
   search.onkeydown = (e) => {
     if (e.key === 'Escape') {
@@ -2692,7 +2853,7 @@ function init() {
   )
   sidebar.append(
     div('startRow', create, imp, addMenu),
-    div('inputIcon', icon(Search, 16), search),
+    div('inputIcon', icon(Search, 16), search, pinFilter),
     div('libraryNav', library, opened),
     saved,
     div(
@@ -2763,7 +2924,11 @@ function init() {
   window.addEventListener(
     'keydown',
     (e) => {
-      if (e.ctrlKey && e.key.toLowerCase() === 'r' && !document.querySelector('.xterm:focus-within')) {
+      if (
+        e.ctrlKey &&
+        e.key.toLowerCase() === 'r' &&
+        !document.querySelector('.xterm:focus-within')
+      ) {
         e.preventDefault()
       }
       if (document.querySelector('.palette')) return
@@ -2839,6 +3004,22 @@ function init() {
         e.preventDefault()
         e.stopPropagation()
         run(() => openSafety())
+        return
+      }
+      if (
+        !e.isComposing &&
+        e.ctrlKey &&
+        e.shiftKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !expanded &&
+        (grid.length || partner) &&
+        !fleetOpen() &&
+        (key === 'pageup' || key === 'pagedown')
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
+        cyclePane(key === 'pagedown' ? 1 : -1)
         return
       }
       if (key === 'f7' || (key === 'escape' && pcOpen())) {
@@ -2922,4 +3103,6 @@ call<{
     appearance()
     init()
   })
-  .catch((err) => $('#pages').append(div('empty', el('h2', '', 'Could not open MoonTerm'), String(err))))
+  .catch((err) =>
+    $('#pages').append(div('empty', el('h2', '', 'Could not open MoonTerm'), String(err))),
+  )
