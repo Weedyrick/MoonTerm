@@ -1,4 +1,15 @@
-# MoonTerm 1.9.0 verification
+# MoonTerm 1.9.1 verification
+
+Tested December 16, 2026 on Windows x64. The unsigned release executable reported version 1.9.1, opened a fresh isolated workspace and exited normally. Its SHA-256 digest is 5eb340d5bd6ee0b4ab022b1ce16ad3dbf2f1130fc4dba0d197a086823a38833d.
+
+- The frontend type check, production build and frontend tests passed.
+- Rust passed 35 tests. Four opt-in tests were ignored.
+- The separate fixture build passed the connection and desktop suites using disposable loopback servers. Tests covered SFTP channel recovery with filters, reconnecting with open documents, offline file controls, file transfer integrity, split views, workspace restoration and 22 distinct theme IDs.
+- The live ClamAV engine check was skipped. No production servers were used.
+
+## Earlier release history
+
+## MoonTerm 1.9.0 verification
 
 Tested December 13, 2026 on Windows x64. The integration suite used disposable AsyncSSH, raw TCP and Telnet endpoints bound to 127.0.0.1. The SSH shell only echoed test input. Synthetic Linux files, filesystem statistics and Unix modes came from the isolated SFTP server. The integration suite used no production server, existing SSH session or attached serial device.
 

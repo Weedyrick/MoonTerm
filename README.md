@@ -11,19 +11,19 @@
 
 MoonTerm is a portable Windows x64 desktop app for people who work across several Linux servers. Open a shell and its SFTP browser together, compare traffic across tabs, or put four terminals side by side. Save the arrangement under a project name and return to it later. Restoring a workspace opens the tabs disconnected.
 
-## Download 1.9.0
+## Download 1.9.1
 
 Sign in to GitHub with access to this private repository. Choose one download.
 
 | Download | What you get |
 | --- | --- |
-| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.0/MoonTerm.exe)** | The signed Windows x64 application. Run it directly. |
-| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.0/MoonTerm-1.9.0-win-x64.zip)** | The same EXE, guide, test results, dependency notices, public signing certificate and verification script. |
-| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.0/MoonTerm-1.9.0-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
+| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
+| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/MoonTerm-1.9.1-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
+| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/MoonTerm-1.9.1-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
 
 Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows OpenSSH Client. The optional local AI model and ClamAV engine are separate downloads.
 
-**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.0/SHA256SUMS.txt). The publisher uses a self-signed certificate, so Windows may show an unknown publisher. In the extracted portable ZIP, run `.\Verify-MoonTerm.ps1` with PowerShell 7 to check the signature, image digest and included certificate. Compare the fingerprint with a trusted copy. The script leaves Windows trust settings unchanged.
+**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
 
 ![The Connections dashboard comparing two SSH sessions, incoming and outgoing traffic, CPU, memory and disk use](docs/images/fleet.png)
 
@@ -52,13 +52,14 @@ Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows 
 | [Workspace](GUIDE.md#arrange-your-tools) | Choose from 22 themes. Dock, resize, minimize or pop out tools, including the assistant. Switch between named layouts. |
 | [Optional AI](GUIDE.md#use-the-ai-assistant) | **F6** opens local Qwen, a notebook, a web reader and optional hosted Crowbot chat. Review hosted requests before sending. |
 
-## What's new in 1.9.0
+## What's new in 1.9.1
 
-- **One-click root sign-in.** Choose **Saved → … → Set up root login** on a server that already permits it. Select the sign-in method, enable **Automatic root login** and connect. A separate profile preserves an existing non-root account.
-- **Pause on failure.** A rejected automatic sign-in marks the profile for review. Terminal-only sessions also pause if OpenSSH exits with status 255 in the first 30 seconds. Check the connection before trying again.
-- **Saved-login controls.** Choose **Ask before root login** to keep the saved password and prompt first. Changing the host, port or username clears typed credentials. Forgetting the password turns off automatic password saving.
+- **Connection recovery.** Cancel pending SSH connections reliably. Retry a dropped SFTP channel while keeping the terminal open. Filters and sorting return when the same folder reopens.
+- **File editing.** Disconnected tabs keep open documents and disable file actions. MoonTerm checks that the connection is still the same before saving.
+- **Workspace.** Search across multiple session fields, filter pinned servers and switch visible panes with **Ctrl+Shift+Page Up** or **Page Down**.
+- **Appearance and monitoring.** Try the Copper Dusk theme and see peak receive and transmit rates for the displayed graph samples.
 
-[Read the sign-in guide](GUIDE.md#automatic-root-login) · [See exactly what was tested](TEST-RESULTS.md)
+[Read the guide](GUIDE.md) · [See what was tested](TEST-RESULTS.md)
 
 ## Update MoonTerm
 

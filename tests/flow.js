@@ -1297,6 +1297,7 @@ void (async()=>{
    await click('Themes')
    await wait(()=>document.querySelectorAll('.themeChoice').length===22 && find('.themeChoice[data-id=ember]'),'theme count')
    const paletteIDs=[...document.querySelectorAll('.themeChoice')].map(b=>b.dataset.id)
+   if(new Set(paletteIDs).size!==22||!paletteIDs.includes('copper-dusk'))throw Error('Missing or duplicate theme ID')
    for(const id of paletteIDs){
      find('.themeChoice[data-id="'+id+'"]').click()
      await wait(()=>document.documentElement.dataset.palette===id,id+' theme')

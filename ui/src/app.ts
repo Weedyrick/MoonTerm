@@ -2216,7 +2216,7 @@ function status() {
     footer.append(
       span('row', icon(Network, 14), count + ' active ' + (count === 1 ? 'session' : 'sessions')),
       span('spacer'),
-      span('', 'MoonTerm 1.9.0'),
+      span('', 'MoonTerm 1.9.1'),
     )
   }
 }
