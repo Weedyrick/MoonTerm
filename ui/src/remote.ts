@@ -376,9 +376,9 @@ export class Remote {
     return this.prefs
   }
   private loss = div('channelNotice')
-  private restorePath = ''
+  private restoreView?: ReturnType<Files['viewState']>
   private repairBusy = false
-  private opening = new Set<string>()
+  private opening = new Map<string, Files>()
   private terminalTools = div('terminalTools')
   private paused = false
   private zoomBy = 0
@@ -683,7 +683,7 @@ export class Remote {
     this.pcButton.disabled = true
     const files = this.files
     if (!files) return
-    this.restorePath = files.currentFolder()
+    this.restoreView = files.viewState()
     this.files = undefined
     this.docs.forEach((doc) => doc.refreshActions())
     if (this.extra === files.pc) this.select()
@@ -751,11 +751,12 @@ export class Remote {
     this.docs.forEach((doc) => doc.refreshActions())
     this.filePane.replaceChildren(this.files.node)
     const files = this.files
-    const start = this.restorePath || this.meter.profile.options?.directory || home
-    this.restorePath = ''
+    const restore = this.restoreView
+    const start = restore?.folder || this.meter.profile.options?.directory || home
+    this.restoreView = undefined
     run(async () => {
       try {
-        await files.load(start)
+        await files.load(start, restore)
       } catch (e) {
         if (this.files !== files || !this.connected) return
         if (start === home) throw e
@@ -962,8 +963,8 @@ export class Remote {
       return
     }
     const files = this.files
-    if (!files || !this.connected || this.opening.has(path)) return
-    this.opening.add(path)
+    if (!files || !this.connected || this.opening.get(path) === files) return
+    this.opening.set(path, files)
     try {
       const preview = await call<Preview>('read', { session: this.id, path })
       if (this.disposed || !this.connected || files !== this.files) return
@@ -972,8 +973,10 @@ export class Remote {
       this.bar.append(doc.tab)
       this.docs.set(path, doc)
       this.select(doc)
+    } catch (error) {
+      if (!this.disposed && this.connected && files === this.files) throw error
     } finally {
-      this.opening.delete(path)
+      if (this.opening.get(path) === files) this.opening.delete(path)
     }
   }
   get hasBlocks() {

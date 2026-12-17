@@ -209,6 +209,8 @@ const pinFilter = btn(
   'icon pinFilter',
 )
 const foldedGroups = new Set<string>()
+const foldedSearchGroups = new Set<string>()
+let lastQuery = ''
 function switchList(open: boolean) {
   viewTabs = open
   search.value = ''
@@ -1851,6 +1853,11 @@ async function openSaved(id: string, action: 'open' | 'new' | 'edit' | 'prompt' 
 }
 function savedList() {
   const q = search.value.trim().toLowerCase()
+  if (lastQuery !== q) {
+    foldedSearchGroups.clear()
+    lastQuery = q
+  }
+  const folds = q ? foldedSearchGroups : foldedGroups
   const words = q.split(/\s+/)
   const matchesSearch = (...fields: string[]) => {
     if (!q) return true
@@ -1979,16 +1986,16 @@ function savedList() {
     const group = section.slice(1)
     const groupBtn = btn(
       'Toggle ' + group,
-      foldedGroups.has(section) && !q ? ChevronRight : ChevronDown,
+      folds.has(section) ? ChevronRight : ChevronDown,
       () => {
-        if (foldedGroups.has(section)) foldedGroups.delete(section)
-        else foldedGroups.add(section)
+        if (folds.has(section)) folds.delete(section)
+        else folds.add(section)
         savedList()
       },
       'groupToggle grow',
       group,
     )
-    groupBtn.ariaExpanded = String(!!q || !foldedGroups.has(section))
+    groupBtn.ariaExpanded = String(!folds.has(section))
     const head = div('savedGroup', groupBtn, span('muted', String(matches.length)))
     if (matches.length > 1)
       head.append(
@@ -1997,7 +2004,7 @@ function savedList() {
         }),
       )
     saved.append(head)
-    if (!q && foldedGroups.has(section)) continue
+    if (folds.has(section)) continue
     for (const profile of matches) {
       const open = () => openSaved(profile.id)
       const remove = async () => {

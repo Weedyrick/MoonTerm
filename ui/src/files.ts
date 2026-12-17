@@ -427,6 +427,16 @@ export class Files {
     await this.load()
     if (!folder) await this.open(path, true)
   }
+  viewState() {
+    return {
+      folder: this.folder,
+      filter: this.filter.value,
+      type: this.typeFilter.value,
+      by: this.by,
+      reverse: this.reverse,
+      hidden: this.hidden,
+    }
+  }
   currentFolder() {
     return this.folder
   }
@@ -434,7 +444,7 @@ export class Files {
     this.hidden = hidden
     this.render()
   }
-  async load(path = this.folder || this.home) {
+  async load(path = this.folder || this.home, restore?: ReturnType<Files['viewState']>) {
     if (this.disposed) return
     const generation = ++this.generation
     this.loading = true
@@ -446,6 +456,14 @@ export class Files {
         this.selected = undefined
         this.filter.value = this.typeFilter.value = ''
         this.list.scrollTop = 0
+      }
+      // Only restore the view on the same directory and the original request.
+      if (restore && result.path === restore.folder) {
+        this.filter.value = restore.filter
+        this.typeFilter.value = restore.type
+        this.by = restore.by
+        this.reverse = restore.reverse
+        this.hidden = restore.hidden
       }
       this.folder = result.path
       this.recent = [this.folder, ...this.recent.filter((x) => x !== this.folder)].slice(0, 12)
