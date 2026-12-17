@@ -10,6 +10,8 @@ export function configureBookmarks(read: () => Prefs, patch: typeof save) {
   save = patch
 }
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   ArrowDownToLine,
@@ -263,6 +265,23 @@ export class Files {
   private entries: Entry[] = []
   private folder = ''
   private recent: string[] = []
+  private history: string[] = []
+  private cursor = -1
+  private back = btn('Back (Alt+Left)', ArrowLeft, () => this.navigate(-1))
+  private forward = btn('Forward (Alt+Right)', ArrowRight, () => this.navigate(1))
+  private copyFolder = btn('Copy remote folder path', Copy, () => this.copyPath())
+  copyPath() {
+    return copy(this.folder, 'Folder path copied')
+  }
+  private syncNavigation() {
+    this.back.disabled = this.loading || this.cursor <= 0
+    this.forward.disabled = this.loading || this.cursor + 1 >= this.history.length
+    this.copyFolder.disabled = this.loading || !this.folder
+  }
+  navigate(step: -1 | 1) {
+    const next = this.cursor + step
+    if (!this.loading && this.history[next]) return this.load(this.history[next], undefined, next)
+  }
   private by: 'name' | 'size' | 'modified' = 'name'
   private bookmarksButton = btn('Folder bookmarks and history', Bookmark, () => this.places())
   async places() {
@@ -348,6 +367,21 @@ export class Files {
     private showLocal: () => void,
   ) {
     this.hidden = hidden
+    this.syncNavigation()
+    this.node.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.shiftKey || event.metaKey) return
+      if (event.altKey && !event.ctrlKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        event.preventDefault()
+        run(() => this.navigate(event.key === 'ArrowLeft' ? -1 : 1))
+      } else if (event.ctrlKey && !event.altKey && ['l', 'f'].includes(event.key.toLowerCase())) {
+        event.preventDefault()
+        const target = event.key.toLowerCase() === 'l' ? this.path : this.filter
+        target.focus()
+        target.select()
+      }
+    })
+    this.path.title = 'Remote folder (Ctrl+L)'
+    this.filter.title = 'Filter files (Ctrl+F)'
     this.path.spellcheck = false
     this.path.onkeydown = (e) => {
       if (e.key === 'Enter') run(() => this.load(this.path.value))
@@ -409,7 +443,7 @@ export class Files {
     )
     this.node.append(
       head,
-      div('path', icon(FolderOpen, 15), this.path),
+      div('folderNavigation', this.back, this.forward, div('path', this.path), this.copyFolder),
       controls,
       this.list,
       this.summary,
@@ -429,6 +463,8 @@ export class Files {
   }
   viewState() {
     return {
+      history: this.history.slice(),
+      cursor: this.cursor,
       folder: this.folder,
       filter: this.filter.value,
       type: this.typeFilter.value,
@@ -437,17 +473,19 @@ export class Files {
       hidden: this.hidden,
     }
   }
-  currentFolder() {
-    return this.folder
-  }
   setHidden(hidden: boolean) {
     this.hidden = hidden
     this.render()
   }
-  async load(path = this.folder || this.home, restore?: ReturnType<Files['viewState']>) {
+  async load(
+    path = this.folder || this.home,
+    restore?: ReturnType<Files['viewState']>,
+    historyIndex?: number,
+  ) {
     if (this.disposed) return
     const generation = ++this.generation
     this.loading = true
+    this.syncNavigation()
     this.node.classList.add('loading')
     try {
       const result = await this.op<{ path: string; entries: Entry[] }>('list', path)
@@ -464,6 +502,16 @@ export class Files {
         this.by = restore.by
         this.reverse = restore.reverse
         this.hidden = restore.hidden
+        this.history = restore.history
+        this.cursor = restore.cursor
+      } else if (historyIndex !== undefined) {
+        this.cursor = historyIndex
+        this.history[this.cursor] = result.path
+      } else if (result.path !== this.folder) {
+        this.history.splice(this.cursor + 1)
+        this.history.push(result.path)
+        if (this.history.length > 50) this.history.shift()
+        this.cursor = this.history.length - 1
       }
       this.folder = result.path
       this.recent = [this.folder, ...this.recent.filter((x) => x !== this.folder)].slice(0, 12)
@@ -487,6 +535,7 @@ export class Files {
     } finally {
       if (generation === this.generation) {
         this.loading = false
+        this.syncNavigation()
         this.node.classList.remove('loading')
       }
     }

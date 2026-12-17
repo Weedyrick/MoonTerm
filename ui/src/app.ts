@@ -2753,6 +2753,11 @@ function commands() {
       add('Dual-pane file transfer', () => active.remote?.showLocal(), 'Pane')
     if (active.remote.files)
       add('Refresh remote files', () => active.remote?.files?.load(), 'Files', 'F5')
+    if (active.remote.files) {
+      add('Copy remote folder path', () => active.remote?.files?.copyPath(), 'Files')
+      add('Previous remote folder', () => active.remote?.files?.navigate(-1), 'Files')
+      add('Next remote folder', () => active.remote?.files?.navigate(1), 'Files')
+    }
     for (const [path, doc] of active.remote.docs)
       add(path, () => active.remote?.select(doc), 'File')
   }

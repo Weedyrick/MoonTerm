@@ -2,6 +2,10 @@
 
 Double-click **MoonTerm.exe** to open the Windows x64 client. The application runs from a single executable. It uses the Microsoft Edge WebView2 Runtime and the Windows OpenSSH Client tools for SSH and SFTP. Session data stays in your Windows profile.
 
+## Remote folder navigation
+
+Use the arrows beside the remote path to move back and forward through up to 50 folders per session. While the file browser has focus, **Alt+Left** and **Alt+Right** move through history, **Ctrl+L** selects the path and **Ctrl+F** selects the filename filter. The copy button copies the current folder path. Refreshing a folder or failing to open one leaves history intact.
+
 ## Workspace improvements in 1.9.1
 
 - Open **Themes** and choose **Copper Dusk** for a dark background with amber highlights.

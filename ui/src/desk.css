@@ -430,6 +430,22 @@ body > .menu {
   }
 }
 
+.folderNavigation {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.folderNavigation .path {
+  flex: 1;
+  min-width: 0;
+  padding: 0 7px;
+}
+.folderNavigation .icon {
+  width: 26px;
+  height: 30px;
+  flex: none;
+}
+.folderNavigation button:disabled { opacity: .38; }
 .sessions .pinFilter {
   flex: none;
   width: 28px;
