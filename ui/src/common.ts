@@ -25,6 +25,11 @@ export type LinkOptions = {
   favorite: boolean
   loginMode?: 'inherit' | 'auto' | 'ask' | 'review'
   palette: string
+  localForwards: string
+  remoteForwards: string
+  dynamicForwards: string
+  jump: string
+  startCommand: string
 }
 export type Profile = {
   transport?: Transport
@@ -71,6 +76,9 @@ export const additions = {
   monitorLimit: 0,
   rateUnit: 'bytes',
   monitorHistory: 60,
+  clipboardClearSeconds: 30,
+  vaultLockMinutes: 15,
+  sshClient: '',
 }
 export type Prefs = typeof additions & {
   fontSize: number
@@ -93,6 +101,11 @@ export function call<T = any>(op: string, payload: Props = {}): Promise<T> {
   return invoke<T>('dispatch', { message: { ...payload, op } }).catch((e) => {
     throw new Error(String(e))
   })
+}
+// Configured from saved preferences: clear copied text from the clipboard after this many seconds.
+export let clipboardClearSeconds = 0
+export function setClipboardClear(seconds: number) {
+  clipboardClearSeconds = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) : 0
 }
 const writers = new Map<string, Promise<unknown>>()
 export function post(op: string, payload: Props = {}) {
@@ -365,6 +378,15 @@ export function writeClipboard(text: string) {
   const send = () => call<void>('clipboard', { text })
   const request = pendingCopy ? pendingCopy.then(send, send) : send()
   pendingCopy = request
+  if (clipboardClearSeconds > 0 && text)
+    window.setTimeout(async () => {
+      try {
+        const current = await call<string>('paste')
+        if (current === text) await call('clipboard', { text: '' })
+      } catch {
+        /* the clipboard changed or is busy */
+      }
+    }, clipboardClearSeconds * 1000)
   const done = () => {
     if (pendingCopy === request) pendingCopy = undefined
   }

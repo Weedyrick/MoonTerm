@@ -32,10 +32,61 @@ use uuid::Uuid;
 
 const NO_WINDOW: u32 = 0x08000000;
 pub fn exe(name: &str) -> PathBuf {
+    // A user-selected OpenSSH build (for example one with post-quantum key exchange).
+    if let Some(client) = store::ssh_client() {
+        if let Some(dir) = client.parent() {
+            let sibling = dir.join(format!("{name}.exe"));
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+        if name == "ssh" {
+            return client;
+        }
+    }
     PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
         .join("System32")
         .join("OpenSSH")
         .join(format!("{name}.exe"))
+}
+// OpenSSH hashed known_hosts entry for a lookup name (host or [host]:port).
+fn write_hashed_pin(out: &mut impl Write, name: &str, alg: &str, key: &str) -> Result<()> {
+    use ring::{
+        hmac,
+        rand::{SecureRandom, SystemRandom},
+    };
+    let mut salt = [0u8; 20];
+    SystemRandom::new()
+        .fill(&mut salt)
+        .map_err(|_| anyhow::anyhow!("Could not create host salt."))?;
+    let hash_key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
+    let digest = hmac::sign(&hash_key, name.as_bytes());
+    writeln!(
+        out,
+        "|1|{}|{} {} {}",
+        STANDARD.encode(salt),
+        STANDARD.encode(digest.as_ref()),
+        alg,
+        key
+    )?;
+    Ok(())
+}
+fn jump_profile(p: &Profile) -> Result<Option<Profile>> {
+    let Some((user, host, port)) = p.jump() else {
+        return Ok(None);
+    };
+    let jp = Profile::saved(&json!({
+        "id": Uuid::new_v4().to_string(),
+        "name": "jump host",
+        "host": host,
+        "user": user,
+        "port": port,
+        "auth": "agent",
+        "key": "",
+        "transport": "ssh",
+        "options": {"timeout": p.options.timeout, "family": p.options.family}
+    }))?;
+    Ok(Some(jp))
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Profile {
@@ -355,41 +406,35 @@ fn distinguish_address_family_refusal_and_non_ssh_port() {
         });
 }
 
-pub async fn probe(p: &Profile, saved: Value) -> Result<Value> {
-    let endpoint = p.endpoint();
-    let mut known: Vec<Value> = Vec::new();
-    if !saved[&endpoint].is_null() {
-        known.push(saved[&endpoint].clone())
+#[cfg(not(feature = "fixture"))]
+async fn openssh_known(endpoint: &str) -> Result<Vec<Value>> {
+    let mut known = Vec::new();
+    let path = PathBuf::from(std::env::var("USERPROFILE")?)
+        .join(".ssh")
+        .join("known_hosts");
+    if path.is_file() {
+        let found = Command::new(exe("ssh-keygen"))
+            .kill_on_drop(true)
+            .args(["-F", endpoint, "-f"])
+            .arg(path)
+            .creation_flags(NO_WINDOW)
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        let matches = String::from_utf8_lossy(&found.stdout)
+            .lines()
+            .filter_map(|l| pin(l, "known_hosts"))
+            .collect::<Vec<_>>();
+        ensure!(
+            !matches.iter().any(|m| m["marker"] == "@revoked"),
+            "An OpenSSH revocation exists for this host. Connection stopped."
+        );
+        known.extend(matches.into_iter().filter(|m| m["marker"] == ""));
     }
-    #[cfg(not(feature = "fixture"))]
-    {
-        let path = PathBuf::from(std::env::var("USERPROFILE")?)
-            .join(".ssh")
-            .join("known_hosts");
-        if path.is_file() {
-            let found = Command::new(exe("ssh-keygen"))
-                .kill_on_drop(true)
-                .args(["-F", &endpoint, "-f"])
-                .arg(path)
-                .creation_flags(NO_WINDOW)
-                .stdin(Stdio::null())
-                .output()
-                .await?;
-            let matches = String::from_utf8_lossy(&found.stdout)
-                .lines()
-                .filter_map(|l| pin(l, "known_hosts"))
-                .collect::<Vec<_>>();
-            ensure!(
-                !matches.iter().any(|m| m["marker"] == "@revoked"),
-                "An OpenSSH revocation exists for this host. Connection stopped."
-            );
-            if known.is_empty() {
-                known.extend(matches.into_iter().filter(|m| m["marker"] == ""))
-            }
-        }
-    }
-    let mut candidate = handshake(p, &known).await?;
-    let state = if known
+    Ok(known)
+}
+fn pin_state(known: &[Value], candidate: &Value) -> &'static str {
+    if known
         .iter()
         .any(|old| old["fingerprint"] == candidate["fingerprint"])
     {
@@ -398,11 +443,154 @@ pub async fn probe(p: &Profile, saved: Value) -> Result<Value> {
         "new"
     } else {
         "changed"
-    };
+    }
+}
+pub async fn probe(p: &Profile, saved: Value) -> Result<Value> {
+    let endpoint = p.endpoint();
+    let mut known: Vec<Value> = Vec::new();
+    if !saved[&endpoint].is_null() {
+        known.push(saved[&endpoint].clone())
+    }
+    #[cfg(not(feature = "fixture"))]
+    {
+        if known.is_empty() {
+            known.extend(openssh_known(&endpoint).await?);
+        }
+    }
+    let mut candidate = handshake(p, &known).await?;
+    let state = pin_state(&known, &candidate);
     if state == "trusted" && !saved[&endpoint].is_null() {
         candidate = saved[&endpoint].clone()
     }
-    Ok(json!({"state":state,"endpoint":endpoint,"pin":candidate,"old":known.first()}))
+    // Verify the jump host key too when a jump host is configured.
+    let mut jump = Value::Null;
+    let mut jump_state = "";
+    if let Some(jp) = jump_profile(p)? {
+        let jendpoint = jp.endpoint();
+        let mut jknown: Vec<Value> = Vec::new();
+        if !saved[&jendpoint].is_null() {
+            jknown.push(saved[&jendpoint].clone())
+        }
+        #[cfg(not(feature = "fixture"))]
+        {
+            if jknown.is_empty() {
+                jknown.extend(openssh_known(&jendpoint).await?);
+            }
+        }
+        let mut jpin = handshake(&jp, &jknown).await?;
+        jump_state = pin_state(&jknown, &jpin);
+        if jump_state == "trusted" && !saved[&jendpoint].is_null() {
+            jpin = saved[&jendpoint].clone()
+        }
+        jump = json!({"endpoint": jendpoint, "pin": jpin});
+    }
+    Ok(json!({"state":state,"endpoint":endpoint,"pin":candidate,"old":known.first(),"jump":jump,"jumpState":jump_state}))
+}
+
+// Negotiated algorithms of the configured OpenSSH client for this endpoint. The handshake
+// stops before authentication, so the server sees no credentials.
+pub async fn crypto_info(p: &Profile, pin: &Value, jump_pin: Option<&Value>) -> Result<Value> {
+    ensure!(
+        pin["endpoint"] == p.endpoint() && pin["key"].is_string(),
+        "Verify the host key first."
+    );
+    let path = store::root()?.join(format!("{}.pub", Uuid::new_v4()));
+    let _public = PinFile(path.clone());
+    let alg = s(pin, "algorithm");
+    let allowed = if alg == "ssh-rsa" {
+        "rsa-sha2-512,rsa-sha2-256"
+    } else {
+        alg
+    };
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut out = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .attributes(0x100)
+            .open(&path)?;
+        write_hashed_pin(&mut out, &p.host, alg, s(pin, "key"))?;
+        if let (Some(jpin), Some(lookup)) = (jump_pin, p.jump_endpoint()) {
+            if jpin["key"].is_string() {
+                write_hashed_pin(&mut out, &lookup, s(jpin, "algorithm"), s(jpin, "key"))?;
+            }
+        }
+    }
+    let identity = path.to_string_lossy().replace('\\', "/");
+    let family = match p.options.family.as_str() {
+        "ipv4" => "inet",
+        "ipv6" => "inet6",
+        _ => "any",
+    };
+    let mut args = vec![
+        "-p".to_string(),
+        p.port.to_string(),
+        "-l".to_string(),
+        p.user.clone(),
+        "-vv".to_string(),
+        "-oStrictHostKeyChecking=yes".to_string(),
+        format!("-oHostKeyAlias={}", p.host),
+        format!("-oUserKnownHostsFile=\"{identity}\""),
+        "-oGlobalKnownHostsFile=NUL".to_string(),
+        format!("-oHostKeyAlgorithms={allowed}"),
+        "-oUpdateHostKeys=no".to_string(),
+        "-oCheckHostIP=no".to_string(),
+        format!("-oConnectTimeout={}", p.options.timeout),
+        format!("-oAddressFamily={family}"),
+        "-oBatchMode=yes".to_string(),
+        "-oPreferredAuthentications=none".to_string(),
+        "-oNumberOfPasswordPrompts=0".to_string(),
+        "-oClearAllForwardings=yes".to_string(),
+    ];
+    if let Some(target) = p.jump_target() {
+        args.push("-J".to_string());
+        args.push(target);
+    }
+    args.push(p.host.clone());
+    let mut child = Command::new(exe("ssh"))
+        .args(&args)
+        .creation_flags(NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stderr = child.stderr.take().unwrap();
+    let limit = Duration::from_secs(p.options.timeout as u64 + 5);
+    let mut text = Vec::new();
+    let _ = tokio::time::timeout(limit, stderr.read_to_end(&mut text)).await;
+    let _ = child.kill().await;
+    let text = String::from_utf8_lossy(&text);
+    let mut info = json!({"kex":"","hostKey":"","cipherRx":"","macRx":"","cipherTx":"","macTx":"","pq":false});
+    for line in text.lines() {
+        let pick = |key: &str| -> Option<String> {
+            line.split_once(key).map(|(_, v)| v.trim().to_string())
+        };
+        if let Some(v) = pick("kex: algorithm:") {
+            let kex = v.split_whitespace().next().unwrap_or("").to_string();
+            info["pq"] = json!(kex.starts_with("mlkem") || kex.starts_with("sntrup"));
+            info["kex"] = json!(kex);
+        } else if let Some(v) = pick("kex: host key algorithm:") {
+            info["hostKey"] = json!(v.split_whitespace().next().unwrap_or(""));
+        } else if let Some(v) = pick("kex: server->client cipher:") {
+            let mut parts = v.split_whitespace();
+            info["cipherRx"] = json!(parts.next().unwrap_or(""));
+            if let Some(mac) = v.split_once("MAC:") {
+                info["macRx"] = json!(mac.1.trim());
+            }
+        } else if let Some(v) = pick("kex: client->server cipher:") {
+            let mut parts = v.split_whitespace();
+            info["cipherTx"] = json!(parts.next().unwrap_or(""));
+            if let Some(mac) = v.split_once("MAC:") {
+                info["macTx"] = json!(mac.1.trim());
+            }
+        }
+    }
+    ensure!(
+        info["kex"].as_str().is_some_and(|k| !k.is_empty()),
+        "The SSH handshake did not complete. Check the host, port and network."
+    );
+    Ok(info)
 }
 
 // The executable doubles as a one-shot OpenSSH askpass helper. Only an encrypted
@@ -482,6 +670,8 @@ impl Link {
         if self.environment.is_empty() {
             cmd.arg("-oBatchMode=yes");
         }
+        // Command blocks reuse the connection options but never open another tunnel.
+        cmd.arg("-oClearAllForwardings=yes");
         let start = std::time::Instant::now();
         let mut child = cmd
             .args(["-T", &self.host, &text])
@@ -627,6 +817,7 @@ struct PendingShell {
 pub fn start(
     p: Profile,
     pin: &Value,
+    jump_pin: Option<&Value>,
     secret: &str,
     saved_password: Option<String>,
     limit_agent: bool,
@@ -652,12 +843,17 @@ pub fn start(
         .attributes(0x100)
         .open(&path)?;
     // OpenSSH's hashed known_hosts format uses a fresh 20-byte salt and HMAC-SHA1.
-    use ring::{hmac, rand::{SecureRandom, SystemRandom}};
-    let mut salt = [0u8; 20];
-    SystemRandom::new().fill(&mut salt).map_err(|_| anyhow::anyhow!("Could not create host salt."))?;
-    let hash_key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
-    let digest = hmac::sign(&hash_key, p.host.as_bytes());
-    writeln!(out, "|1|{}|{} {} {}", STANDARD.encode(salt), STANDARD.encode(digest.as_ref()), alg, s(pin, "key"))?;
+    write_hashed_pin(&mut out, &p.host, alg, s(pin, "key"))?;
+    if let Some(target) = p.jump_target() {
+        let jpin = jump_pin.context("Verify the jump host key first.")?;
+        let lookup = p.jump_endpoint().context("Invalid jump host.")?;
+        ensure!(
+            jpin["endpoint"] == lookup && jpin["key"].is_string(),
+            "Verify the jump host key first."
+        );
+        write_hashed_pin(&mut out, &lookup, s(jpin, "algorithm"), s(jpin, "key"))?;
+        let _ = target;
+    }
     drop(out);
     let identity = path.to_string_lossy().replace('\\', "/");
     let args = vec![
@@ -689,12 +885,23 @@ pub fn start(
         ),
         "-oNumberOfPasswordPrompts=1".into(),
         "-oPermitLocalCommand=no".into(),
-        "-oClearAllForwardings=yes".into(),
         "-oControlMaster=no".into(),
         "-oControlPath=none".into(),
         "-oForwardAgent=no".into(),
     ];
     let mut args = args;
+    // Port forwarding rules replace the blanket ClearAllForwardings option.
+    let forwards = p.forward_args();
+    if forwards.is_empty() {
+        args.push("-oClearAllForwardings=yes".into());
+    } else {
+        args.extend(forwards);
+        args.push("-oExitOnForwardFailure=yes".into());
+    }
+    if let Some(target) = p.jump_target() {
+        args.push("-J".into());
+        args.push(target);
+    }
     if limit_agent && matches!(p.auth.as_str(), "agent" | "interactive") {
         // Restrict agent offers to configured identities. Leave the agent and its keys untouched.
         args.push("-oIdentitiesOnly=yes".into());
@@ -739,12 +946,37 @@ pub fn start(
         args.extend(["-F".into(), "none".into(), "-oIdentityAgent=none".into()]);
     }
     shell.args(&args);
-    file_cmd.args(&args);
+    // The SFTP channel uses its own connection and must not bind forwarded ports again.
+    let mut file_args = Vec::new();
+    let mut skip = false;
+    for a in &args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a == "-L" || a == "-R" || a == "-D" {
+            skip = true;
+            continue;
+        }
+        if a == "-oExitOnForwardFailure=yes" {
+            continue;
+        }
+        file_args.push(a.clone());
+    }
+    file_args.push("-oClearAllForwardings=yes".into());
+    file_cmd.args(&file_args);
     shell.env("TERM", &p.options.term);
     if tab_password {
         shell.env("SSH_ASKPASS_REQUIRE", "never");
     }
     let mut environment = vec![];
+    // While the vault is unlocked, the askpass helper receives the derived key for this
+    // connection only, so it can open sealed logins without reading the passphrase.
+    if let Some(key) = store::unlocked_key_b64() {
+        shell.env("MOONTERM_VAULT_KEY", &key);
+        file_cmd.env("MOONTERM_VAULT_KEY", &key);
+        environment.push(("MOONTERM_VAULT_KEY".to_owned(), key));
+    }
     if !secret.is_empty() || saved_password.is_some() {
         let cipher = match saved_password {
             Some(cipher) => {
@@ -754,7 +986,7 @@ pub fn start(
                 );
                 cipher
             }
-            None => store::seal_secret(secret.as_bytes())?,
+            None => store::seal_oneshot(secret.as_bytes())?,
         };
         for (k, v) in [
             (
@@ -963,6 +1195,8 @@ impl Link {
         if self.environment.is_empty() {
             cmd.arg("-oBatchMode=yes");
         }
+        // The file channel never binds the terminal's forwarded ports a second time.
+        cmd.arg("-oClearAllForwardings=yes");
         cmd.args(["-s", &self.host, "sftp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

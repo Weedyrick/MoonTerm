@@ -80,6 +80,11 @@ export const defaults: LinkOptions = {
   group: '',
   favorite: false,
   palette: '',
+  localForwards: '',
+  remoteForwards: '',
+  dynamicForwards: '',
+  jump: '',
+  startCommand: '',
 }
 const speeds = [
   110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 115200, 128000, 230400,
@@ -176,6 +181,11 @@ export class ConnectionFields {
   })
   private palette = select({ '': 'Use workspace theme', ...themeNames })
   private desktop = select({ window: 'Windowed', full: 'Full screen', multi: 'All monitors' })
+  private jump = field('text', 'user@bastion:22 (optional)')
+  private localForwards = el('textarea')
+  private remoteForwards = el('textarea')
+  private dynamicForwards = el('textarea')
+  private startCommand = field('text', 'Optional command to run after login')
   private note = span('muted')
   private sshPort = 22
   private last: Transport = 'ssh'
@@ -216,6 +226,17 @@ export class ConnectionFields {
     this.userRow = form.querySelector('.formGrid')!
     this.credentials = form.querySelector('.credentials')!
     this.names.id = 'ports-' + crypto.randomUUID()
+    for (const [area, placeholder] of [
+      [this.localForwards, '8080:127.0.0.1:80 (one per line)'],
+      [this.remoteForwards, '9000:localhost:9000 (one per line)'],
+      [this.dynamicForwards, '1080 (one per line)'],
+    ] as const) {
+      area.placeholder = placeholder
+      area.rows = 2
+      area.spellcheck = false
+    }
+    this.jump.spellcheck = false
+    this.startCommand.spellcheck = false
     this.serialPort.ariaLabel = 'COM port'
     this.serialPort.setAttribute('list', this.names.id)
     this.serialPort.pattern = '[Cc][Oo][Mm][1-9][0-9]{0,4}'
@@ -383,6 +404,18 @@ export class ConnectionFields {
       )
       if (t !== 'sftp') this.shared.append(this.withFiles.node)
       if (fileMode(t)) this.shared.append(labeled('SFTP start directory', this.folder))
+      this.shared.append(
+        labeled('Jump host', this.jump),
+        grid(
+          labeled('Local forwards (-L)', this.localForwards),
+          labeled('Remote forwards (-R)', this.remoteForwards),
+        ),
+        grid(
+          labeled('Dynamic forwards (-D)', this.dynamicForwards),
+          labeled('Run after login', this.startCommand),
+        ),
+        span('muted', 'Forward rules: [bind:]port:host:hostport or [bind:]port for dynamic. Empty means off.'),
+      )
       this.shared.append(this.compression.node, span('muted', 'Set keepalive to 0 to disable it.'))
     } else if (raw)
       this.shared.append(
@@ -440,6 +473,11 @@ export class ConnectionFields {
     this.local.value = o.shell
     this.desktop.value = o.desktop
     this.palette.value = o.palette
+    this.jump.value = o.jump || ''
+    this.localForwards.value = o.localForwards || ''
+    this.remoteForwards.value = o.remoteForwards || ''
+    this.dynamicForwards.value = o.dynamicForwards || ''
+    this.startCommand.value = o.startCommand || ''
     if (kind(p) === 'serial') this.serialPort.value = p.host.toUpperCase()
     if (kind(p) === 'local' || kind(p) === 'serial') this.host.value = ''
     this.choose(kind(p), true)
@@ -474,6 +512,11 @@ export class ConnectionFields {
       group: this.group,
       favorite: this.favorite,
       palette: this.palette.value,
+      localForwards: secure(transport) ? this.localForwards.value.trim() : '',
+      remoteForwards: secure(transport) ? this.remoteForwards.value.trim() : '',
+      dynamicForwards: secure(transport) ? this.dynamicForwards.value.trim() : '',
+      jump: secure(transport) ? this.jump.value.trim() : '',
+      startCommand: ['ssh', 'terminal'].includes(transport) ? this.startCommand.value.trim() : '',
     }
     const host =
       transport === 'serial'

@@ -1,4 +1,4 @@
-<p align="center"><img src="ui/src/logo.svg" width="64" alt=""></p>
+﻿<p align="center"><img src="ui/src/logo.svg" width="64" alt=""></p>
 <h1 align="center">MoonTerm</h1>
 <p align="center"><strong>SSH, remote files and live server monitoring in one Windows workspace</strong></p>
 <p align="center">
@@ -11,19 +11,19 @@
 
 MoonTerm is a portable Windows x64 desktop app for people who work across several Linux servers. Open a shell and its SFTP browser together, compare traffic across tabs, or put four terminals side by side. Save the arrangement under a project name and return to it later. Restoring a workspace opens the tabs disconnected.
 
-## Download 1.9.1
+## Download 1.9.2
 
 Sign in to GitHub with access to this private repository. Choose one download.
 
 | Download | What you get |
 | --- | --- |
-| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
-| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/MoonTerm-1.9.1-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
-| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/MoonTerm-1.9.1-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
+| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
+| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/MoonTerm-1.9.2-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
+| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/MoonTerm-1.9.2-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
 
 Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows OpenSSH Client. The optional local AI model and ClamAV engine are separate downloads.
 
-**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.1/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
+**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
 
 ![The Connections dashboard comparing two SSH sessions, incoming and outgoing traffic, CPU, memory and disk use](docs/images/fleet.png)
 
@@ -51,6 +51,15 @@ Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows 
 | [Sessions](GUIDE.md#import-saved-profiles) | Review imports from MobaXterm, PuTTY, KiTTY, WinSCP and OpenSSH. Search portable folders, resolve duplicates and edit groups in bulk. |
 | [Workspace](GUIDE.md#arrange-your-tools) | Choose from 22 themes. Dock, resize, minimize or pop out tools, including the assistant. Switch between named layouts. |
 | [Optional AI](GUIDE.md#use-the-ai-assistant) | **F6** opens local Qwen, a notebook, a web reader and optional hosted Crowbot chat. Review hosted requests before sending. |
+
+## What's new in 1.9.2
+
+- **Sign in inside the terminal.** A session with only a host and port opens a `login as:` and password prompt in the tab, then offers to save the login. Ctrl+V pastes in the terminal.
+- **Sealed vault.** Saved logins use AES-256-GCM with a per-user RSA-3072 key and Windows DPAPI. The saved usernames and addresses are sealed too. An optional vault passphrase locks the vault, with auto-lock after inactivity.
+- **Security log.** Host key decisions, connections, failed logins and saved-login changes are recorded in a sealed log you can export.
+- **Port forwarding and jump hosts.** Local (-L), remote (-R) and dynamic (-D) forwards and a ProxyJump host per session, with jump host keys pinned like the target.
+- **Post-quantum handshake.** The host-key check prefers ML-KEM-1024 and ML-KEM-768 hybrid key exchange. Point the optional OpenSSH client setting at an OpenSSH 10 `ssh.exe` to use ML-KEM for the terminal session too.
+- **More tools.** Encrypted backup export and import, type the saved password at a sudo prompt, server tool commands in the Blocks view, negotiated crypto details, broadcast typing and clipboard auto-clear.
 
 ## What's new in 1.9.1
 

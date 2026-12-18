@@ -404,6 +404,8 @@ export class Remote {
     private repair: () => Promise<void>,
     ring: () => void,
     private showLogin?: () => unknown,
+    private typeSavedPassword?: () => unknown,
+    private broadcast?: (text: string) => void,
   ) {
     this.prefs = prefs
     this.blocks = blockView(id, host)
@@ -462,6 +464,7 @@ export class Remote {
       }
       meter.terminal.tx += bytes(text)
       post('input', { session: id, text })
+      this.broadcast?.(text)
     })
     this.term.onResize(({ cols, rows }) => {
       if (this.connected && t !== 'sftp') post('resize', { session: id, cols, rows })
@@ -642,6 +645,24 @@ export class Remote {
         item('Copy visible terminal', Copy, () => this.copyScreen()),
         item('Scroll to latest output', End, () => this.term.scrollToBottom()),
         item('Clear scrollback', Eraser, () => this.term.clear()),
+        ...(this.typeSavedPassword && this.connected
+          ? [item('Type saved password (for sudo or login prompts)', Layers, () => this.typeSavedPassword?.())]
+          : []),
+        item('Server tools: failed services', ListChecks, () =>
+          this.serverTool('systemctl --failed --no-pager 2>&1 | head -40'),
+        ),
+        item('Server tools: recent logs', ListChecks, () =>
+          this.serverTool('journalctl -n 80 --no-pager 2>&1'),
+        ),
+        item('Server tools: top processes', ListChecks, () =>
+          this.serverTool('ps aux --sort=-%cpu | head -15'),
+        ),
+        item('Server tools: listening ports', ListChecks, () =>
+          this.serverTool('ss -tulpn 2>/dev/null | head -30'),
+        ),
+        item('Server tools: Docker containers', ListChecks, () =>
+          this.serverTool("docker ps --format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}' 2>&1 | head -30"),
+        ),
       ),
     )
     extras.hidden = t === 'sftp'
@@ -913,6 +934,10 @@ export class Remote {
     if (change === this.selectionChange && this.term.getSelection() === text) this.term.clearSelection()
     if (this.node.closest('.page.focused') && this.viewingTerminal) this.term.focus()
     if (!checking) toast('Selection copied')
+  }
+  private serverTool(command: string) {
+    this.select(undefined, this.blocks.node)
+    this.blocks.fill(command)
   }
   private async paste(text?: string) {
     if (!this.connected || this.paused) return

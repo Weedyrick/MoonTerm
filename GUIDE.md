@@ -1,6 +1,42 @@
-# MoonTerm 1.9.1 user guide
+﻿# MoonTerm 1.9.2 user guide
 
 Double-click **MoonTerm.exe** to open the Windows x64 client. The application runs from a single executable. It uses the Microsoft Edge WebView2 Runtime and the Windows OpenSSH Client tools for SSH and SFTP. Session data stays in your Windows profile.
+
+## Port forwarding, jump hosts and run after login
+
+Open **Connection settings** on an SSH session to find the tunnel and jump options.
+
+- **Local forwards (-L)** map a local port to a host reachable from the server: `8080:127.0.0.1:80` or `127.0.0.1:8080:127.0.0.1:80`, one rule per line. Up to 16 rules of each type.
+- **Remote forwards (-R)** open a port on the server that reaches your PC: `9000:localhost:9000`.
+- **Dynamic forwards (-D)** open a SOCKS proxy on the local port: `1080` or `127.0.0.1:1080`.
+- **Jump host** connects through a bastion: `user@bastion:22` or `bastion.example` (bracketed IPv6 is supported). The jump host key is verified and pinned like the target key, and both fingerprints appear on first contact.
+- **Run after login** types one command into the shell once it starts producing output. It is not used with the OpenSSH prompt sign-in mode.
+- Forwarding uses OpenSSH with `ExitOnForwardFailure=yes`, so a busy port stops the connection with an error instead of silently skipping the tunnel. The SFTP channel and command blocks never bind the forwarded ports a second time.
+
+## Vault, auto-lock and encrypted backup
+
+Open **Vault and backup** in the sidebar.
+
+- **Lock vault** clears the in-memory key. While the vault is locked, saved logins cannot be used or changed and the Security log cannot be read.
+- **Unlock** asks for the passphrase. **Set or change passphrase** protects the per-user RSA vault key with PBKDF2-HMAC-SHA256 (210,000 rounds) and AES-256-GCM in addition to Windows DPAPI. Use at least 8 characters. **Remove passphrase** returns to DPAPI protection only.
+- **Auto-lock minutes** locks the vault after that many minutes without keyboard or mouse activity (0 turns it off).
+- **Export encrypted backup** writes one file protected by its own passphrase: sessions, host keys and saved logins (the logins are re-encrypted for the backup, not copied as DPAPI blobs). **Import encrypted backup** replaces sessions, host keys and saved logins with the backup contents after confirming the passphrase.
+- **OpenSSH client** lets you choose another `ssh.exe`, for example from OpenSSH 10 or Git for Windows. The host-key check already prefers ML-KEM; a newer client brings ML-KEM to the terminal session as well. The path must be an absolute `.exe` path.
+
+## Broadcast, clipboard and saved-password typing
+
+- The **Broadcast** button in the top toolbar sends typing from the focused terminal to every other tiled tab (the tabs shown together in a layout). It is useful for running the same command on several servers; turn it off before typing anything sensitive.
+- **Clipboard auto-clear** removes copied text from the Windows clipboard after the configured number of seconds (Settings, default 30) if it has not been replaced.
+- **Terminal actions → Type saved password** sends the saved password for the focused session to the terminal and presses Enter, for `sudo` or login prompts. MoonTerm asks for confirmation first and records the action in the security log.
+
+## Server tools and negotiated crypto
+
+- **Terminal actions → Server tools** fills the Blocks command box with read-only checks: failed services, recent logs, top processes, listening ports and Docker containers. Review the command and run it from Blocks.
+- **Connection details → Check crypto** runs a handshake without sign-in and shows the negotiated key exchange, host key algorithm and cipher. A post-quantum hybrid is labelled.
+
+## Security log export
+
+In the **Security log** panel, **Export log** writes the events as plain JSON to a file path you choose. If the vault is locked, the panel asks for the vault passphrase first. The log stays capped at the last 500 events.
 
 ## Remote folder navigation
 

@@ -2051,3 +2051,23 @@ section.drawer.floatPanel {
   color: var(--accent);
   flex: none;
 }
+
+/* Broadcast indicator, vault panel and multiline forward fields */
+body.broadcasting .broadcastBtn {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+body.broadcasting .remoteBar {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.optionBody textarea {
+  width: 100%;
+  min-height: 42px;
+  resize: vertical;
+  font: 12px var(--code);
+  color: inherit;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+}

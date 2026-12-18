@@ -158,6 +158,43 @@ export class ConnectionLog {
       body.append(fp)
     }
     if (fileMode(kindOf) && a) body.append(probe)
+    if (secure(kindOf)) {
+      const crypto = span('muted', 'Run a handshake without sign-in to see the negotiated algorithms.')
+      const cryptoBtn = btn(
+        'Check crypto',
+        ShieldCheck,
+        async () => {
+          cryptoBtn.disabled = true
+          crypto.textContent = 'Checking…'
+          try {
+            const info = await call<{
+              kex: string
+              hostKey: string
+              cipherRx: string
+              macRx: string
+              cipherTx: string
+              macTx: string
+              pq: boolean
+            }>('cryptoInfo', { profile: p })
+            crypto.textContent =
+              info.kex +
+              (info.pq ? ' (post-quantum)' : ' (classical)') +
+              ' · ' +
+              info.hostKey +
+              ' · ' +
+              info.cipherTx +
+              (info.macTx && info.macTx !== '<implicit>' ? ' / ' + info.macTx : '')
+          } catch (e) {
+            crypto.textContent = e instanceof Error ? e.message : String(e)
+          } finally {
+            cryptoBtn.disabled = false
+          }
+        },
+        'secondary small',
+        'Check crypto',
+      )
+      body.append(div('linkItem', span('muted', 'Negotiated crypto'), crypto, cryptoBtn))
+    }
     const copyInfo = btn(
       'Copy connection summary',
       Copy,

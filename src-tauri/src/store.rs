@@ -82,7 +82,12 @@ fn vault_key(db: &Db) -> Result<rsa::PrivateKey> {
     };
     let stored = db.get(VAULT_KEY)?;
     if let Some(encoded) = stored["key"].as_str() {
-        let der = protect(&STANDARD.decode(encoded).context("Damaged vault key.")?, false)?;
+        let mut der = protect(&STANDARD.decode(encoded).context("Damaged vault key.")?, false)?;
+        if stored["salt"].is_string() {
+            let key = active_key().context("Vault is locked. Unlock it in Vault and backup.")?;
+            der = dec_with(&key, &der)
+                .map_err(|_| anyhow::anyhow!("Vault is locked. Unlock it in Vault and backup."))?;
+        }
         return PrivateKey::from_pkcs8_der(&der)
             .map_err(|_| anyhow::anyhow!("Stored vault key is unreadable."));
     }
@@ -168,8 +173,184 @@ pub fn unseal(cipher: &str) -> Result<Vec<u8>> {
     unseal_with(&Db::open()?, cipher)
 }
 
-pub fn seal_secret(secret: &[u8]) -> Result<String> {
-    seal(&Db::open()?, secret)
+// A typed password that is not being saved may still connect while the vault is locked.
+// It is protected with Windows DPAPI for the one askpass exchange and never stored.
+pub fn seal_oneshot(secret: &[u8]) -> Result<String> {
+    let db = Db::open()?;
+    if vault_protected(&db) && active_key().is_none() {
+        return Ok(STANDARD.encode(protect(secret, true)?));
+    }
+    seal(&db, secret)
+}
+
+// Optional passphrase lock. When set, the per-user vault key is additionally encrypted
+// with a PBKDF2-HMAC-SHA256 key derived from the passphrase, so DPAPI alone is not enough.
+static UNLOCK: std::sync::Mutex<Option<[u8; 32]>> = std::sync::Mutex::new(None);
+const KDF_ITERATIONS: u32 = 210_000;
+
+fn derive_key(passphrase: &str, salt: &[u8], iterations: u32) -> Result<[u8; 32]> {
+    let rounds = std::num::NonZeroU32::new(iterations).context("Invalid vault settings.")?;
+    let mut key = [0u8; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        rounds,
+        salt,
+        passphrase.as_bytes(),
+        &mut key,
+    );
+    Ok(key)
+}
+fn enc_with(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm,
+    };
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut nonce = [0u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| anyhow::anyhow!("Could not generate a nonce."))?;
+    let ct = Aes256Gcm::new(&AesKey::from(*key))
+        .encrypt(&AesNonce::from(nonce), data)
+        .map_err(|_| anyhow::anyhow!("Could not encrypt the data."))?;
+    let mut out = Vec::with_capacity(12 + ct.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+fn dec_with(key: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm,
+    };
+    ensure!(blob.len() > 12 + 16, "Damaged encrypted data.");
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&blob[..12]);
+    Aes256Gcm::new(&AesKey::from(*key))
+        .decrypt(&AesNonce::from(nonce), &blob[12..])
+        .map_err(|_| anyhow::anyhow!("Could not decrypt the data."))
+}
+fn active_key() -> Option<[u8; 32]> {
+    if let Ok(value) = std::env::var("MOONTERM_VAULT_KEY") {
+        if let Ok(bytes) = STANDARD.decode(value.trim()) {
+            if bytes.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&bytes);
+                return Some(key);
+            }
+        }
+    }
+    *UNLOCK.lock().unwrap()
+}
+pub fn vault_protected(db: &Db) -> bool {
+    db.get(VAULT_KEY).map(|v| v["salt"].is_string()).unwrap_or(false)
+}
+pub fn vault_state(db: &Db) -> Value {
+    let protected = vault_protected(db);
+    json!({"protected": protected, "unlocked": !protected || active_key().is_some()})
+}
+pub fn vault_unlock(db: &Db, passphrase: &str) -> Result<()> {
+    let stored = db.get(VAULT_KEY)?;
+    let salt = STANDARD
+        .decode(stored["salt"].as_str().context("No vault passphrase is set.")?)?;
+    let iterations = stored["iter"].as_u64().unwrap_or(KDF_ITERATIONS as u64) as u32;
+    ensure!(iterations >= 10_000, "Damaged vault settings.");
+    let key = derive_key(passphrase, &salt, iterations)?;
+    let sealed = protect(
+        &STANDARD
+            .decode(stored["key"].as_str().context("Damaged vault.")?)?,
+        false,
+    )?;
+    dec_with(&key, &sealed).map_err(|_| anyhow::anyhow!("Wrong vault passphrase."))?;
+    *UNLOCK.lock().unwrap() = Some(key);
+    Ok(())
+}
+pub fn vault_lock() {
+    *UNLOCK.lock().unwrap() = None;
+}
+pub fn vault_set_passphrase(db: &Db, passphrase: &str) -> Result<()> {
+    ensure!(
+        passphrase.chars().count() >= 8,
+        "Use a vault passphrase of at least 8 characters."
+    );
+    ensure!(passphrase.len() <= 512, "The vault passphrase is too long.");
+    let stored = db.get(VAULT_KEY)?;
+    let der = if let Some(encoded) = stored["key"].as_str() {
+        let mut der = protect(&STANDARD.decode(encoded)?, false)?;
+        if stored["salt"].is_string() {
+            let key = active_key().context("Unlock the vault first.")?;
+            der = dec_with(&key, &der).map_err(|_| anyhow::anyhow!("Unlock the vault first."))?;
+        }
+        der
+    } else {
+        use rsa::{pkcs8::EncodePrivateKey, Generate, PrivateKey};
+        let key = PrivateKey::try_generate()
+            .map_err(|_| anyhow::anyhow!("Could not create the vault key."))?;
+        key.to_pkcs8_der()
+            .map_err(|_| anyhow::anyhow!("Could not encode the vault key."))?
+            .as_bytes()
+            .to_vec()
+    };
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut salt = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut salt)
+        .map_err(|_| anyhow::anyhow!("Could not generate a vault salt."))?;
+    let key = derive_key(passphrase, &salt, KDF_ITERATIONS)?;
+    let sealed = enc_with(&key, &der)?;
+    db.set(
+        VAULT_KEY,
+        &json!({
+            "key": STANDARD.encode(protect(&sealed, true)?),
+            "salt": STANDARD.encode(salt),
+            "iter": KDF_ITERATIONS
+        }),
+    )?;
+    *UNLOCK.lock().unwrap() = Some(key);
+    Ok(())
+}
+pub fn vault_remove_passphrase(db: &Db, passphrase: &str) -> Result<()> {
+    let stored = db.get(VAULT_KEY)?;
+    if !stored["salt"].is_string() {
+        return Ok(());
+    }
+    let salt = STANDARD.decode(stored["salt"].as_str().context("Damaged vault.")?)?;
+    let iterations = stored["iter"].as_u64().unwrap_or(KDF_ITERATIONS as u64) as u32;
+    let key = derive_key(passphrase, &salt, iterations)?;
+    let sealed = protect(
+        &STANDARD
+            .decode(stored["key"].as_str().context("Damaged vault.")?)?,
+        false,
+    )?;
+    let der = dec_with(&key, &sealed).map_err(|_| anyhow::anyhow!("Wrong vault passphrase."))?;
+    db.set(
+        VAULT_KEY,
+        &json!({"key": STANDARD.encode(protect(&der, true)?)}),
+    )?;
+    *UNLOCK.lock().unwrap() = None;
+    Ok(())
+}
+// Passed to the askpass helper only while the vault is unlocked for a running connection.
+pub fn unlocked_key_b64() -> Option<String> {
+    active_key().map(|k| STANDARD.encode(k))
+}
+// The configured OpenSSH client, when the user selected another build with post-quantum KEX.
+pub fn ssh_client() -> Option<PathBuf> {
+    let db = Db::open().ok()?;
+    let prefs = db.get(PREFS).ok()?;
+    let raw = prefs["sshClient"].as_str()?.trim();
+    if raw.is_empty() || raw.len() > 400 || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute()
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        && path.is_file()
+    {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 const PREFS: i64 = 3;
@@ -439,6 +620,44 @@ mod import_tests {
         assert_eq!(db.password_ids().unwrap(), json!([]));
     }
     #[test]
+    fn vault_passphrase_locks_logins_and_backup_round_trips() {
+        let db = database();
+        let mut p = row("Locked");
+        p["auth"] = json!("password");
+        let secret = "test-only-marker-918273";
+        db.request("saveProfile", &json!({"profile":p,"remember":true,"secret":secret})).unwrap();
+        let pin = json!({"endpoint":"127.0.0.1","fingerprint":"SHA256:original"});
+        db.set(HOSTS, &json!({"127.0.0.1":pin})).unwrap();
+        let profile = Profile::from(&p).unwrap();
+        assert_eq!(unseal_with(&db, &db.saved_password(&profile, &pin).unwrap()).unwrap(), secret.as_bytes());
+        vault_set_passphrase(&db, "correct horse battery").unwrap();
+        assert_eq!(vault_state(&db)["protected"], json!(true));
+        assert_eq!(vault_state(&db)["unlocked"], json!(true));
+        vault_lock();
+        assert_eq!(vault_state(&db)["unlocked"], json!(false));
+        assert_eq!(db.password_ids().unwrap(), json!([]));
+        assert!(db.saved_password(&profile, &pin).is_err());
+        assert!(vault_unlock(&db, "wrong passphrase").is_err());
+        vault_unlock(&db, "correct horse battery").unwrap();
+        assert_eq!(db.password_ids().unwrap(), json!([p["id"]]));
+        assert_eq!(unseal_with(&db, &db.saved_password(&profile, &pin).unwrap()).unwrap(), secret.as_bytes());
+        let file = std::env::temp_dir().join(format!("moonterm-test-backup-{}.json", uuid::Uuid::new_v4()));
+        let exported = db.request("exportBackup", &json!({"passphrase":"backup passphrase","path":file.to_string_lossy()})).unwrap();
+        assert_eq!(exported["logins"], json!(1));
+        let raw = std::fs::read(&file).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains(secret));
+        let db2 = database();
+        db2.request("importBackup", &json!({"passphrase":"backup passphrase","path":file.to_string_lossy()})).unwrap();
+        assert!(db2.request("importBackup", &json!({"passphrase":"wrong passphrase","path":file.to_string_lossy()})).is_err());
+        let restored = Profile::from(&db2.get(SESSIONS).unwrap()[0]).unwrap();
+        let cipher = db2.saved_password(&restored, &pin).unwrap();
+        assert_eq!(unseal_with(&db2, &cipher).unwrap(), secret.as_bytes());
+        let _ = std::fs::remove_file(&file);
+        vault_remove_passphrase(&db, "correct horse battery").unwrap();
+        assert_eq!(vault_state(&db)["protected"], json!(false));
+        assert_eq!(unseal_with(&db, &db.saved_password(&profile, &pin).unwrap()).unwrap(), secret.as_bytes());
+    }
+    #[test]
     fn sealed_log_hides_access_and_security_events() {
         let db = database();
         db.request(
@@ -452,6 +671,12 @@ mod import_tests {
         let stored = db.get(AUDIT).unwrap().to_string();
         assert!(stored.contains("sealed"));
         assert!(!stored.contains("example.test") && !stored.contains("Host key approved"));
+        let file = std::env::temp_dir().join(format!("moonterm-test-log-{}.json", uuid::Uuid::new_v4()));
+        let exported = db.request("exportLog", &json!({"path": file.to_string_lossy()})).unwrap();
+        assert_eq!(exported["entries"], json!(1));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("Host key approved"));
+        let _ = std::fs::remove_file(&file);
         db.request("clearLog", &Value::Null).unwrap();
         assert_eq!(db.request("readLog", &Value::Null).unwrap(), json!([]));
     }
@@ -475,6 +700,7 @@ mod import_tests {
 impl Db {
     pub fn open() -> Result<Self> {
         let db = Connection::open(root()?.join("workspace.sqlite3"))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; CREATE TABLE IF NOT EXISTS vault(id INTEGER PRIMARY KEY, data BLOB NOT NULL);")?;
         Ok(Self(db))
     }
@@ -606,6 +832,9 @@ impl Db {
         Ok(())
     }
     fn password_ids(&self) -> Result<Value> {
+        if vault_protected(self) && active_key().is_none() {
+            return Ok(json!([]));
+        }
         let logins = self.get(LOGINS)?;
         let profiles = self.get(SESSIONS)?;
         let ids: Vec<_> = profiles
@@ -738,6 +967,134 @@ impl Db {
                 Ok(profiles)
             }
             "passwordStatus" => self.password_ids(),
+            "paths" => {
+                let base = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_else(|| "C:\\Users\\Public".into())).join("Documents");
+                Ok(json!({
+                    "backup": base.join("MoonTerm-backup.moonterm").to_string_lossy(),
+                    "log": base.join("MoonTerm-security-log.json").to_string_lossy()
+                }))
+            }
+            "vaultState" => Ok(vault_state(self)),
+            "vaultUnlock" => {
+                vault_unlock(self, s(m, "passphrase"))?;
+                Ok(vault_state(self))
+            }
+            "vaultLock" => {
+                vault_lock();
+                Ok(vault_state(self))
+            }
+            "vaultSetPassphrase" => {
+                vault_set_passphrase(self, s(m, "passphrase"))?;
+                Ok(vault_state(self))
+            }
+            "vaultRemovePassphrase" => {
+                vault_remove_passphrase(self, s(m, "passphrase"))?;
+                Ok(vault_state(self))
+            }
+            "revealPassword" => {
+                let p = Profile::from(&m["profile"])?;
+                let pin = self.get(HOSTS)?[&p.endpoint()].clone();
+                ensure!(pin["fingerprint"].is_string(), "Verify the server first.");
+                let cipher = self.saved_password(&p, &pin)?;
+                let secret = unseal_with(self, &cipher)?;
+                Ok(json!({"secret": String::from_utf8_lossy(&secret).into_owned()}))
+            }
+            "exportBackup" => {
+                let passphrase = s(m, "passphrase");
+                ensure!(
+                    passphrase.chars().count() >= 8,
+                    "Use a backup passphrase of at least 8 characters."
+                );
+                let path = s(m, "path").trim();
+                ensure!(
+                    path.len() > 3 && path.len() < 400 && !path.chars().any(char::is_control),
+                    "Enter a file path for the backup."
+                );
+                let target = PathBuf::from(path);
+                ensure!(target.is_absolute(), "Use an absolute file path for the backup.");
+                let mut logins = Vec::new();
+                if let Some(map) = self.get(LOGINS)?.as_object() {
+                    for (id, entry) in map {
+                        if let Ok(record) = self.open_login(entry) {
+                            if let Some(cipher) = record["cipher"].as_str() {
+                                if let Ok(secret) = unseal_with(self, cipher) {
+                                    logins.push(json!({"id": id, "endpoint": record["endpoint"], "user": record["user"], "fingerprint": record["fingerprint"], "secret": STANDARD.encode(&secret)}));
+                                }
+                            }
+                        }
+                    }
+                }
+                let payload = json!({"app": "moonterm", "version": 1, "sessions": self.get(SESSIONS)?, "hosts": self.get(HOSTS)?, "logins": logins});
+                use ring::rand::{SecureRandom, SystemRandom};
+                let mut salt = [0u8; 16];
+                SystemRandom::new()
+                    .fill(&mut salt)
+                    .map_err(|_| anyhow::anyhow!("Could not generate a backup salt."))?;
+                let key = derive_key(passphrase, &salt, KDF_ITERATIONS)?;
+                let sealed = enc_with(&key, &serde_json::to_vec(&payload)?)?;
+                let file = json!({"app": "moonterm-backup", "version": 1, "iter": KDF_ITERATIONS, "salt": STANDARD.encode(salt), "data": STANDARD.encode(&sealed)});
+                std::fs::write(&target, serde_json::to_vec(&file)?)?;
+                Ok(json!({"path": target.to_string_lossy(), "logins": logins.len()}))
+            }
+            "importBackup" => {
+                let passphrase = s(m, "passphrase");
+                let path = s(m, "path").trim();
+                ensure!(
+                    path.len() > 3 && path.len() < 400 && !path.chars().any(char::is_control),
+                    "Choose a backup file."
+                );
+                let bytes = std::fs::read(path).context("Could not read the backup file.")?;
+                ensure!(bytes.len() < 16 * 1024 * 1024, "The backup file is too large.");
+                let file: Value = serde_json::from_slice(&bytes).context("This is not a MoonTerm backup file.")?;
+                ensure!(file["app"] == "moonterm-backup", "This is not a MoonTerm backup file.");
+                let salt = STANDARD.decode(file["salt"].as_str().context("Damaged backup.")?)?;
+                let iterations = file["iter"].as_u64().unwrap_or(KDF_ITERATIONS as u64) as u32;
+                ensure!(iterations >= 10_000, "Damaged backup settings.");
+                let key = derive_key(passphrase, &salt, iterations)?;
+                let blob = STANDARD.decode(file["data"].as_str().context("Damaged backup.")?)?;
+                let plain = dec_with(&key, &blob).map_err(|_| anyhow::anyhow!("Wrong backup passphrase or damaged backup."))?;
+                let payload: Value = serde_json::from_slice(&plain).context("Damaged backup contents.")?;
+                let sessions = payload["sessions"].as_array().context("The backup has no sessions.")?;
+                ensure!(sessions.len() <= 1000, "The backup has too many sessions.");
+                let mut clean = Vec::new();
+                for row in sessions {
+                    let p = Profile::saved(row)?;
+                    clean.push(serde_json::to_value(p)?);
+                }
+                let mut hosts = payload["hosts"].clone();
+                if !hosts.is_object() {
+                    hosts = json!({});
+                }
+                let mut logins = serde_json::Map::new();
+                if let Some(items) = payload["logins"].as_array() {
+                    for item in items {
+                        let id = s(item, "id");
+                        let secret = STANDARD.decode(s(item, "secret")).unwrap_or_default();
+                        if id.is_empty() || secret.is_empty() || secret.len() > 4096 {
+                            continue;
+                        }
+                        let cipher = seal(self, &secret)?;
+                        let record = json!({"endpoint": item["endpoint"], "user": item["user"], "fingerprint": item["fingerprint"], "cipher": cipher});
+                        logins.insert(id.to_string(), json!({"sealed": seal(self, &serde_json::to_vec(&record)?)?}));
+                    }
+                }
+                self.set(SESSIONS, &json!(clean))?;
+                self.set(HOSTS, &hosts)?;
+                self.set(LOGINS, &Value::Object(logins))?;
+                Ok(json!({"profiles": clean.len()}))
+            }
+            "exportLog" => {
+                let path = s(m, "path").trim();
+                ensure!(
+                    path.len() > 3 && path.len() < 400 && !path.chars().any(char::is_control),
+                    "Enter a file path for the log export."
+                );
+                let target = PathBuf::from(path);
+                ensure!(target.is_absolute(), "Use an absolute file path for the log export.");
+                let entries = self.audit_entries()?;
+                std::fs::write(&target, serde_json::to_vec_pretty(&entries)?)?;
+                Ok(json!({"path": target.to_string_lossy(), "entries": entries.len()}))
+            }
             "logEvent" => {
                 let event = m["event"].clone();
                 ensure!(event.is_object() && event.to_string().len() < 2000, "Invalid log event.");

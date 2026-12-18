@@ -112,6 +112,7 @@ import {
   type LinkOptions,
   type Pin,
   type Prefs,
+  setClipboardClear,
 } from './common'
 import { Remote } from './remote'
 import { ConnectionLog } from './details'
@@ -144,6 +145,51 @@ function opening(p: Profile) {
   return prefs.savedOpen
 }
 let passwordIds = new Set<string>()
+let vault = { protected: false, unlocked: true }
+let broadcastInput = false
+let lastActivity = Date.now()
+async function refreshVault() {
+  try {
+    vault = await call<{ protected: boolean; unlocked: boolean }>('vaultState')
+  } catch {
+    /* keep the previous state */
+  }
+  return vault
+}
+function toggleBroadcast() {
+  broadcastInput = !broadcastInput
+  document.body.classList.toggle('broadcasting', broadcastInput)
+  toast(broadcastInput ? 'Broadcasting typing to the other tiled tabs' : 'Broadcast off')
+}
+function broadcastTo(from: Tab, text: string) {
+  if (!broadcastInput || !text) return
+  for (const t of grid) {
+    if (t === from || !t.remote?.connected || !t.session) continue
+    post('input', { session: t.session, text })
+  }
+}
+async function typeSavedPasswordFor(tab: Tab) {
+  if (!tab.remote?.connected || !tab.session) return
+  const p = tab.profile
+  if (!hasPassword(p)) return toast('No saved password for this session.', true)
+  const ok = await confirmAction(
+    'Type the saved password?',
+    'MoonTerm will send the saved password for ' +
+      p.user +
+      '@' +
+      p.host +
+      ' to this terminal and press Enter. Use it only at a password prompt you trust.',
+    'Type password',
+  )
+  if (!ok) return
+  try {
+    const { secret } = await call<{ secret: string }>('revealPassword', { profile: p })
+    post('input', { session: tab.session, text: secret + '\r' })
+    logEvent('security', 'Saved password typed into the terminal', p)
+  } catch (e) {
+    fail(e)
+  }
+}
 function hasPassword(p: Profile) {
   return (
     p.auth === 'password' &&
@@ -332,7 +378,37 @@ async function securityLog() {
     'small',
     'Clear log',
   )
-  const body = div('dialogBody', div('row', filter, span('spacer'), clear), list)
+  const body = div('dialogBody', list)
+  const exportBtn = btn(
+    'Export log',
+    Copy,
+    async () => {
+      const defaults = await call<{ log: string }>('paths')
+      const path = field('text', 'Export file path', defaults.log)
+      const passphrase = field('password', 'Vault passphrase (only if the vault is locked)')
+      const content = div(
+        'dialogBody',
+        labeled('Export file', path),
+        vault.protected && !vault.unlocked ? labeled('Vault passphrase', passphrase) : span('muted', ''),
+        span('muted', 'The export is a plain JSON file. Store it somewhere private.'),
+      )
+      if (!(await panel('Export security log', content, 'Export', false, { validate: () => path.value.trim().length > 0 }))) return
+      try {
+        if (vault.protected && !vault.unlocked) {
+          await call('vaultUnlock', { passphrase: passphrase.value })
+          await refreshVault()
+        }
+        const result = await call<{ path: string; entries: number }>('exportLog', { path: path.value.trim() })
+        toast('Exported ' + result.entries + ' events')
+      } catch (e) {
+        fail(e)
+      }
+    },
+    'small',
+    'Export log',
+  )
+  const head = div('row', filter, span('spacer'), exportBtn, clear)
+  body.prepend(head)
   const draw = () => {
     const q = filter.value.trim().toLowerCase()
     const shown = entries
@@ -368,6 +444,185 @@ async function securityLog() {
   filter.oninput = draw
   draw()
   await panel('Security log', body, 'Done', false, { cancel: '' })
+}
+async function vaultPanel() {
+  if (raisePanel('vault')) return
+  await refreshVault()
+  const stateLine = span('muted', '')
+  const drawState = () => {
+    stateLine.textContent = vault.protected
+      ? vault.unlocked
+        ? 'A vault passphrase is set. The vault is unlocked for this session.'
+        : 'A vault passphrase is set. The vault is locked; saved logins cannot be used until you unlock it.'
+      : 'No vault passphrase is set. Windows DPAPI and the RSA vault key protect saved logins for this Windows account.'
+  }
+  drawState()
+  const pass = field('password', 'Vault passphrase (at least 8 characters)')
+  const pass2 = field('password', 'Repeat the passphrase')
+  const lock = btn(
+    'Lock vault',
+    LockKeyhole,
+    async () => {
+      await call('vaultLock')
+      await refreshVault()
+      await syncLogins()
+      drawState()
+      toast('Vault locked')
+    },
+    'secondary small',
+    'Lock vault',
+  )
+  const unlock = btn(
+    'Unlock',
+    LockKeyhole,
+    async () => {
+      if (!pass.value) return toast('Enter the vault passphrase.', true)
+      try {
+        await call('vaultUnlock', { passphrase: pass.value })
+        pass.value = ''
+        pass2.value = ''
+        await refreshVault()
+        await syncLogins()
+        drawState()
+        toast('Vault unlocked')
+      } catch (e) {
+        fail(e)
+      }
+    },
+    'secondary small',
+    'Unlock vault',
+  )
+  const setPass = btn(
+    'Set or change passphrase',
+    ShieldCheck,
+    async () => {
+      if (pass.value.length < 8) return toast('Use at least 8 characters.', true)
+      if (pass.value !== pass2.value) return toast('The passphrases do not match.', true)
+      try {
+        await call('vaultSetPassphrase', { passphrase: pass.value })
+        pass.value = ''
+        pass2.value = ''
+        await refreshVault()
+        drawState()
+        toast('Vault passphrase set')
+      } catch (e) {
+        fail(e)
+      }
+    },
+    'secondary small',
+    'Set passphrase',
+  )
+  const removePass = btn(
+    'Remove passphrase',
+    Trash2,
+    async () => {
+      if (!pass.value) return toast('Enter the current vault passphrase.', true)
+      try {
+        await call('vaultRemovePassphrase', { passphrase: pass.value })
+        pass.value = ''
+        pass2.value = ''
+        await refreshVault()
+        await syncLogins()
+        drawState()
+        toast('Vault passphrase removed')
+      } catch (e) {
+        fail(e)
+      }
+    },
+    'secondary small',
+    'Remove passphrase',
+  )
+  const lockMinutes = field('number', 'Auto-lock minutes (0 = off)', String(prefs.vaultLockMinutes ?? 0))
+  const saveAuto = btn(
+    'Save auto-lock',
+    Clock3,
+    async () => {
+      await patchPrefs({ vaultLockMinutes: Math.max(0, Math.min(240, Number(lockMinutes.value) || 0)) })
+      toast('Auto-lock updated')
+    },
+    'secondary small',
+    'Save auto-lock',
+  )
+  const defaults = await call<{ backup: string }>('paths').catch(() => ({ backup: '' }))
+  const backupPass = field('password', 'Backup passphrase (at least 8 characters)')
+  const backupPath = field('text', 'Backup file path', defaults.backup)
+  const exportBtn = btn(
+    'Export encrypted backup',
+    Copy,
+    async () => {
+      if (backupPass.value.length < 8) return toast('Use a backup passphrase of at least 8 characters.', true)
+      try {
+        const result = await call<{ path: string; logins: number }>('exportBackup', {
+          passphrase: backupPass.value,
+          path: backupPath.value.trim(),
+        })
+        backupPass.value = ''
+        toast('Backup saved with ' + result.logins + ' encrypted logins')
+        logEvent('security', 'Encrypted backup exported')
+      } catch (e) {
+        fail(e)
+      }
+    },
+    'secondary small',
+    'Export backup',
+  )
+  const importBtn = btn(
+    'Import encrypted backup',
+    Copy,
+    async () => {
+      const path = await pickKey('Choose MoonTerm backup file')
+      if (!path) return
+      const passphrase = field('password', 'Backup passphrase')
+      const content = div(
+        'dialogBody',
+        span('muted', path),
+        labeled('Backup passphrase', passphrase),
+        span('muted', 'Importing replaces saved sessions, host keys and saved logins with the backup contents.'),
+      )
+      if (!(await panel('Import backup', content, 'Import', false, { validate: () => passphrase.value.length > 0 }))) return
+      try {
+        const result = await call<{ profiles: number }>('importBackup', { passphrase: passphrase.value, path })
+        profiles = await call<Profile[]>('loginProfiles')
+        await syncLogins()
+        savedList()
+        toast('Imported ' + result.profiles + ' sessions')
+        logEvent('security', 'Encrypted backup imported')
+      } catch (e) {
+        fail(e)
+      }
+    },
+    'secondary small',
+    'Import backup',
+  )
+  const sshClient = field('text', 'Path to ssh.exe (leave empty for Windows OpenSSH)', prefs.sshClient || '')
+  const saveClient = btn(
+    'Save SSH client',
+    ShieldCheck,
+    async () => {
+      await patchPrefs({ sshClient: sshClient.value.trim() })
+      toast(sshClient.value.trim() ? 'Custom SSH client saved' : 'Using Windows OpenSSH')
+    },
+    'secondary small',
+    'Save SSH client',
+  )
+  const body = div(
+    'dialogBody',
+    stateLine,
+    div('row', lock, unlock),
+    grid2(labeled('Vault passphrase', pass), labeled('Repeat passphrase', pass2)),
+    div('row', setPass, removePass),
+    span('muted', 'The passphrase locks the per-user RSA vault key. Without it, saved logins cannot be opened even inside this Windows account.'),
+    grid2(labeled('Auto-lock minutes', lockMinutes), div('row', saveAuto)),
+    grid2(labeled('Backup passphrase', backupPass), labeled('Backup file', backupPath)),
+    div('row', exportBtn, importBtn),
+    labeled('OpenSSH client (optional)', sshClient),
+    div('row', saveClient),
+    span('muted', 'Point this at an OpenSSH 10 ssh.exe to use post-quantum ML-KEM key exchange for terminal sessions too.'),
+  )
+  await panel('Vault and backup', body, 'Done', false, { cancel: '' })
+}
+function grid2(...children: HTMLElement[]) {
+  return div('formGrid', ...children)
 }
 async function hostKeys() {
   if (raisePanel('hostKeys')) return
@@ -444,6 +699,7 @@ let saves = Promise.resolve()
 function patchPrefs(p: Partial<Prefs>) {
   const task = saves.then(async () => {
     prefs = withDefaults(await call<Prefs>('settings', { settings: { ...prefs, ...p } }))
+    setClipboardClear(prefs.clipboardClearSeconds)
     appearance()
     if ('sidebarWidth' in p && active) {
       width = prefs.sidebarWidth
@@ -605,6 +861,7 @@ class Tab {
   private loginTerm?: XTerm
   private loginTermBox?: HTMLElement
   private loginOffer?: { user: string; secret: string }
+  private pendingStart = ''
   private result?: { home?: string; fileError?: string }
   private drop = false
   constructor(profile?: Profile) {
@@ -1470,6 +1727,10 @@ class Tab {
     if (this.connecting || this.remote || !this.valid(true)) return
     if (!fromTerminalLogin) this.loginOffer = undefined
     const profile = this.profile
+    this.pendingStart =
+      ['ssh', 'terminal'].includes(kind(profile)) && profile.auth !== 'interactive'
+        ? (profile.options?.startCommand || '').trim()
+        : ''
     const remember = this.wantsSave
     const rootSetup = profile.user === 'root' && secure(kind(profile)) && this.editedMode
     const saving = remember || rootSetup
@@ -1638,6 +1899,8 @@ class Tab {
       () => this.repairFiles(),
       () => this.ring(),
       secure(this.connection.transport) ? () => this.reconnect(true, true) : undefined,
+      () => typeSavedPasswordFor(this),
+      (text: string) => broadcastTo(this, text),
     )
     this.files =
       this.connection.transport === 'sftp' ||
@@ -1649,6 +1912,16 @@ class Tab {
     this.offerLoginSave()
     this.finishFiles()
     status()
+  }
+  // Runs the optional post-login command once the shell starts producing output.
+  afterData() {
+    if (!this.pendingStart || !this.session) return
+    const command = this.pendingStart
+    this.pendingStart = ''
+    window.setTimeout(() => {
+      if (this.remote?.connected && this.session)
+        post('input', { session: this.session, text: command + '\r' })
+    }, 350)
   }
   terminalLoginAvailable() {
     return (
@@ -2609,6 +2882,7 @@ listen((e) => {
       break
     case 'data':
       tab.remote?.receive(e.bytes)
+      tab.afterData()
       break
     case 'fileEnded':
       tab.fileEnded(e.reason)
@@ -3205,6 +3479,7 @@ function init() {
     btn('Connections (F8)', Pulse, toggleFleet, 'tool fleetToggle', 'Connections'),
     bar,
     splitMenu,
+    btn('Broadcast typing to the other tiled tabs', Radio, toggleBroadcast, 'icon broadcastBtn', 'Broadcast'),
     btn('Workspace layouts', LayoutTemplate, workspaces, 'icon workspaceBtn'),
     btn('Show only focused panel or tab', AppWindow, () => toolWindow(), 'icon popWindowBtn'),
     transferButton,
@@ -3217,6 +3492,7 @@ function init() {
     item('Snippets', Braces, () => (snippets.length ? commands() : snippet())),
     item('Host keys', ShieldCheck, hostKeys),
     item('Security log', History, securityLog),
+    item('Vault and backup', LockKeyhole, vaultPanel),
     item('Keyboard shortcuts', Keyboard, help),
     item('AI assistant', Sparkles, assistant),
     item('Settings', Gear, settings),
@@ -3391,6 +3667,17 @@ function init() {
     true,
   )
   $('#noTabs').append(btn('New session', Plus, () => newTab(), 'secondary', 'New session'))
+  window.addEventListener('pointerdown', () => (lastActivity = Date.now()), true)
+  window.addEventListener('keydown', () => (lastActivity = Date.now()), true)
+  window.setInterval(async () => {
+    if (!vault.protected || !vault.unlocked) return
+    if (prefs.vaultLockMinutes > 0 && Date.now() - lastActivity > prefs.vaultLockMinutes * 60000) {
+      await call('vaultLock').catch(() => {})
+      await refreshVault()
+      await syncLogins()
+      toast('Vault locked after inactivity')
+    }
+  }, 15000)
   setupDividers($('#pages'))
   width = prefs.sidebarWidth
   collapsed = prefs.startCollapsed
@@ -3411,6 +3698,10 @@ call<{
     profiles = result.profiles
     passwordIds = new Set(result.passwordIds)
     prefs = withDefaults(result.settings)
+    setClipboardClear(prefs.clipboardClearSeconds)
+    refreshVault()
+      .then(() => syncLogins())
+      .catch(() => {})
     configureScanner(prefs, patchPrefs)
     configureBookmarks(() => prefs, patchPrefs)
     snippets = result.snippets

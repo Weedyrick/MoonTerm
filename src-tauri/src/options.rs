@@ -1,5 +1,5 @@
 use crate::ssh::Profile;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 fn ssh() -> String {
@@ -43,6 +43,39 @@ mod tests {
         }
         for value in [50, 9600, 115200, 4000000] {
             assert!(validate_baud(value).is_ok());
+        }
+    }
+    #[test]
+    fn forwards_and_jump_are_validated_and_normalised() {
+        let mut p = legacy();
+        p["options"] = json!({
+            "localForwards": "8080:127.0.0.1:80\n127.0.0.1:8443:example.test:443",
+            "remoteForwards": "9000:localhost:9000",
+            "dynamicForwards": "1080\n127.0.0.1:1081",
+            "jump": "ops@bastion.example:2222",
+            "startCommand": "cd /srv && ls"
+        });
+        let ok = Profile::from(&p).unwrap();
+        let args = ok.forward_args();
+        assert!(args.contains(&"8080:127.0.0.1:80".to_string()));
+        assert!(args.contains(&"127.0.0.1:8443:example.test:443".to_string()));
+        assert!(args.contains(&"9000:localhost:9000".to_string()));
+        assert!(args.contains(&"1080".to_string()));
+        assert!(args.contains(&"127.0.0.1:1081".to_string()));
+        assert_eq!(ok.jump_target().as_deref(), Some("ops@bastion.example:2222"));
+        assert_eq!(ok.jump_endpoint().as_deref(), Some("[bastion.example]:2222"));
+        for bad in [
+            json!({"localForwards": "8080:host"}),
+            json!({"localForwards": "0:host:80"}),
+            json!({"localForwards": "8080:bad host:80"}),
+            json!({"localForwards": "8080:host:99999"}),
+            json!({"dynamicForwards": "notaport"}),
+            json!({"jump": "-oProxyCommand=calc"}),
+            json!({"jump": "user@host:0"}),
+            json!({"startCommand": "one\ntwo"}),
+        ] {
+            p["options"] = bad;
+            assert!(Profile::from(&p).is_err(), "{:?}", p["options"]);
         }
     }
     #[test]
@@ -91,6 +124,12 @@ pub struct Options {
     pub palette: String,
     pub favorite: bool,
     pub login_mode: String,
+    // Port forwarding, jump host and post-login command. Empty means off.
+    pub local_forwards: String,
+    pub remote_forwards: String,
+    pub dynamic_forwards: String,
+    pub jump: String,
+    pub start_command: String,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -116,6 +155,11 @@ impl Default for Options {
             palette: String::new(),
             favorite: false,
             login_mode: "inherit".into(),
+            local_forwards: String::new(),
+            remote_forwards: String::new(),
+            dynamic_forwards: String::new(),
+            jump: String::new(),
+            start_command: String::new(),
         }
     }
 }
@@ -128,6 +172,202 @@ pub fn validate_baud(baud: u32) -> Result<()> {
         "Enter a baud rate between 50 and 4,000,000."
     );
     Ok(())
+}
+
+// Split on ':' while keeping bracketed IPv6 literals together.
+fn colon_tokens(line: &str) -> Result<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut bracket = false;
+    for ch in line.chars() {
+        match ch {
+            '[' if !bracket && cur.is_empty() => {
+                bracket = true;
+                cur.push(ch);
+            }
+            ']' if bracket => {
+                bracket = false;
+                cur.push(ch);
+            }
+            ':' if !bracket => {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(ch),
+        }
+    }
+    ensure!(!bracket, "Close the IPv6 bracket in a forward or jump address.");
+    tokens.push(cur);
+    Ok(tokens)
+}
+fn port_token(s: &str) -> Result<u16> {
+    ensure!(
+        !s.is_empty() && s.len() <= 5 && s.bytes().all(|b| b.is_ascii_digit()),
+        "Use a port number between 1 and 65535."
+    );
+    let p: u16 = s.parse().map_err(|_| anyhow::anyhow!("Use a port number between 1 and 65535."))?;
+    ensure!(p > 0, "Use a port number between 1 and 65535.");
+    Ok(p)
+}
+fn host_token(s: &str) -> Result<String> {
+    if s.starts_with('[') && s.ends_with(']') {
+        let inner = &s[1..s.len() - 1];
+        ensure!(
+            inner.parse::<std::net::Ipv6Addr>().is_ok(),
+            "Enter a valid IPv6 address in brackets."
+        );
+        return Ok(s.to_string());
+    }
+    ensure!(
+        !s.is_empty()
+            && s.len() < 256
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)),
+        "Enter a valid hostname or IP address."
+    );
+    Ok(s.to_string())
+}
+fn bind_token(s: &str) -> Result<String> {
+    if s.is_empty() || s == "*" || s == "localhost" {
+        return Ok(s.to_string());
+    }
+    if s.starts_with('[') && s.ends_with(']') {
+        let inner = &s[1..s.len() - 1];
+        ensure!(
+            inner.parse::<std::net::Ipv6Addr>().is_ok(),
+            "Enter a valid IPv6 address in brackets."
+        );
+        return Ok(s.to_string());
+    }
+    ensure!(
+        s.parse::<std::net::Ipv4Addr>().is_ok()
+            || (s.len() < 256 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))),
+        "Enter a valid bind address."
+    );
+    Ok(s.to_string())
+}
+fn forward_line(line: &str, dynamic: bool) -> Result<String> {
+    let t = colon_tokens(line.trim())?;
+    if dynamic {
+        ensure!(t.len() == 1 || t.len() == 2, "Use port or bind:port for a dynamic forward.");
+        let (bind, port) = if t.len() == 2 {
+            (bind_token(&t[0])?, port_token(&t[1])?)
+        } else {
+            (String::new(), port_token(&t[0])?)
+        };
+        return Ok(if bind.is_empty() {
+            port.to_string()
+        } else {
+            format!("{bind}:{port}")
+        });
+    }
+    let (bind, rest) = if t.len() == 4 {
+        (bind_token(&t[0])?, &t[1..])
+    } else if t.len() == 3 {
+        (String::new(), &t[0..])
+    } else {
+        anyhow::bail!("Use [bind:]port:host:hostport for a forward rule.");
+    };
+    let port = port_token(rest[0].as_str())?;
+    let host = host_token(rest[1].as_str())?;
+    let hostport = port_token(rest[2].as_str())?;
+    Ok(if bind.is_empty() {
+        format!("{port}:{host}:{hostport}")
+    } else {
+        format!("{bind}:{port}:{host}:{hostport}")
+    })
+}
+pub fn parse_forwards(text: &str, dynamic: bool) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        ensure!(line.len() <= 200, "A forward rule is too long.");
+        ensure!(out.len() < 16, "Use at most 16 forward rules of one type.");
+        out.push(forward_line(line, dynamic)?);
+    }
+    Ok(out)
+}
+// Parse a jump host: [user@]host[:port], with bracketed IPv6 supported.
+pub fn parse_jump(text: &str) -> Result<Option<(String, String, u16)>> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    ensure!(s.len() < 300 && !s.chars().any(char::is_control), "Invalid jump host.");
+    let (user, hostport) = match s.rsplit_once('@') {
+        Some((u, h)) => {
+            ensure!(
+                !u.is_empty()
+                    && u.len() < 256
+                    && !u.starts_with('-')
+                    && !u.contains(['@', ':', '/', ' '])
+                    && !u.chars().any(char::is_control),
+                "Invalid jump host username."
+            );
+            (u.to_string(), h)
+        }
+        None => (String::new(), s),
+    };
+    let (host, port) = if hostport.starts_with('[') {
+        let end = hostport.find(']').context("Close the IPv6 bracket in the jump host.")?;
+        let h = host_token(&hostport[..=end])?;
+        let rest = &hostport[end + 1..];
+        let p = if rest.is_empty() {
+            22
+        } else {
+            port_token(rest.strip_prefix(':').context("Invalid jump host port.")?)?
+        };
+        (h, p)
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
+        (host_token(h)?, port_token(p)?)
+    } else {
+        (host_token(hostport)?, 22)
+    };
+    Ok(Some((user, host, port)))
+}
+impl Profile {
+    pub fn jump(&self) -> Option<(String, String, u16)> {
+        parse_jump(&self.options.jump).ok().flatten()
+    }
+    pub fn jump_endpoint(&self) -> Option<String> {
+        let (_, host, port) = self.jump()?;
+        Some(if port == 22 {
+            host
+        } else {
+            format!("[{host}]:{port}")
+        })
+    }
+    pub fn jump_target(&self) -> Option<String> {
+        let (user, host, port) = self.jump()?;
+        let mut target = String::new();
+        if !user.is_empty() {
+            target.push_str(&user);
+            target.push('@');
+        }
+        target.push_str(&host);
+        if port != 22 {
+            target.push(':');
+            target.push_str(&port.to_string());
+        }
+        Some(target)
+    }
+    pub fn forward_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        for (text, flag, dynamic) in [
+            (self.options.local_forwards.as_str(), "-L", false),
+            (self.options.remote_forwards.as_str(), "-R", false),
+            (self.options.dynamic_forwards.as_str(), "-D", true),
+        ] {
+            if let Ok(rules) = parse_forwards(text, dynamic) {
+                for rule in rules {
+                    args.push(flag.to_string());
+                    args.push(rule);
+                }
+            }
+        }
+        args
+    }
 }
 impl Profile {
     pub fn secure(&self) -> bool {
@@ -185,6 +425,17 @@ impl Profile {
             o.palette.len() <= 32 && o.palette.bytes().all(|b| b.is_ascii_lowercase()),
             "Invalid terminal theme."
         );
+        ensure!(
+            o.start_command.len() <= 1000
+                && !o.start_command.chars().any(|c| c.is_control() && c != '\t'),
+            "The command to run after login must be one line under 1000 characters."
+        );
+        if self.secure() {
+            parse_forwards(&o.local_forwards, false)?;
+            parse_forwards(&o.remote_forwards, false)?;
+            parse_forwards(&o.dynamic_forwards, true)?;
+            parse_jump(&o.jump)?;
+        }
         if self.transport == "serial" {
             validate_baud(o.baud)?;
             let n = self

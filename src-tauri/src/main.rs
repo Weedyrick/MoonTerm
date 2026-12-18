@@ -175,8 +175,32 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
         }
         "settings" | "layouts" | "panels" | "snippets" | "saveProfile" | "importProfiles"
         | "migrationSave" | "deleteProfile" | "forget" | "passwordStatus" | "forgetPassword"
-        | "updateLogins" | "loginProfiles" | "askLogin" | "logEvent" | "readLog" | "clearLog" => {
+        | "updateLogins" | "loginProfiles" | "askLogin" | "logEvent" | "readLog" | "clearLog"
+        | "vaultState" | "vaultUnlock" | "vaultLock" | "vaultSetPassphrase" | "vaultRemovePassphrase"
+        | "revealPassword" | "exportBackup" | "importBackup" | "exportLog" | "paths" => {
             return state.db(|db| db.request(op, &m))
+        }
+        "cryptoInfo" => {
+            let profile = Profile::from(&m["profile"])?;
+            ensure!(profile.secure(), "SSH profile required.");
+            let pins = state.db(|db| {
+                let known = db.get(HOSTS)?;
+                let pin = known[profile.endpoint()].clone();
+                let jump = profile
+                    .jump_endpoint()
+                    .map(|e| known[e.as_str()].clone())
+                    .unwrap_or(Value::Null);
+                Ok(json!({"pin": pin, "jump": jump}))
+            })?;
+            let pin = pins["pin"].clone();
+            let jump = pins["jump"].clone();
+            ensure!(pin["fingerprint"].is_string(), "Verify the host key first.");
+            let jump_ref = if jump["fingerprint"].is_string() {
+                Some(&jump)
+            } else {
+                None
+            };
+            return ssh::crypto_info(&profile, &pin, jump_ref).await;
         }
         "hosts" => return state.db(ssh::dashboard),
         "exit" => {
@@ -332,6 +356,28 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                 "Check the host key for this address first."
             );
             let automatic = m["automatic"] == true;
+            // Jump host key, when the profile connects through a jump host.
+            let jump_pin = if profile.jump_target().is_some() {
+                let jendpoint = s(&probe["jump"], "endpoint").to_string();
+                let jpin = probe["jump"]["pin"].clone();
+                ensure!(
+                    probe["jumpState"] == "trusted" || m["verified"] == true,
+                    "Verify the jump host key first."
+                );
+                ensure!(
+                    probe["jumpState"] != "changed",
+                    "Jump host key changed. Connection stopped."
+                );
+                ensure!(
+                    Some(jendpoint.clone()) == profile.jump_endpoint()
+                        && jpin["endpoint"] == jendpoint
+                        && jpin["fingerprint"].is_string(),
+                    "Check the jump host key for this address first."
+                );
+                Some((jendpoint, jpin))
+            } else {
+                None
+            };
             let mut saved_password = None;
             state.db(|db| {
                 if automatic {
@@ -344,6 +390,14 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                     "Host key changed. Connection stopped."
                 );
                 known[endpoint] = pin.clone();
+                if let Some((jendpoint, jpin)) = &jump_pin {
+                    ensure!(
+                        known[jendpoint.as_str()].is_null()
+                            || known[jendpoint.as_str()]["fingerprint"] == jpin["fingerprint"],
+                        "Jump host key changed. Connection stopped."
+                    );
+                    known[jendpoint.as_str()] = jpin.clone();
+                }
                 db.set(HOSTS, &known)?;
                 if m["useSaved"] == true {
                     ensure!(s(&m, "secret").is_empty(), "Choose a single login method.");
@@ -355,6 +409,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
             let pending = ssh::start(
                 profile.clone(),
                 pin,
+                jump_pin.as_ref().map(|(_, p)| p),
                 s(&m, "secret"),
                 saved_password,
                 m["limitAgent"] != false,
