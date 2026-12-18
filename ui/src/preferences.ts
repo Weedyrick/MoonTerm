@@ -465,7 +465,7 @@ export async function preferences(
   nav.append(
     span('spacer'),
     btn('Keyboard shortcuts', Keyboard, shortcuts, 'plain', 'Shortcuts'),
-    div('settingsVersion', icon(ShieldCheck, 15), 'MoonTerm 1.9.1'),
+    div('settingsVersion', icon(ShieldCheck, 15), 'MoonTerm 1.9.2'),
   )
   query.oninput = draw
   query.onkeydown = (e) => {

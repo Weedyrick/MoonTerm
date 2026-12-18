@@ -80,6 +80,8 @@ secret = secrets.token_hex(14)
 passphrase = secrets.token_hex(12)
 key = asyncssh.generate_private_key("ssh-ed25519")
 root_test="--check-root" in sys.argv
+if root_test:
+    secret += " !@#$%&*+=?Çé"
 root_phase=""
 login_test=root_test or "--check-login" in sys.argv
 terminal_test="--check-terminal" in sys.argv
@@ -327,13 +329,13 @@ async def main():
         if login_test:
             (work/'login.mxtsessions').write_text(f"[Bookmarks]\nImported loopback=#109#0%127.0.0.1%{port}%<default>\nExisting user=#109#0%example.invalid%22%existing\n[Passwords]\nignored=NEVER_KEEP\n",encoding="utf8")
             try:
-                for phase in (["setup","restore","refused","review","key","key-refused","key-review","forget"] if root_test else ["setup","restore"]):
+                for phase in (["setup","restore","refused","review","key","key-refused","key-review","forget","tab","terml"] if root_test else ["setup","restore"]):
                     root_phase=phase
                     offline_save="--offline-save" in sys.argv
                     cfg=dict(loginTest=phase,offlineSave=offline_save,folder=str(work),port=port)
                     if root_test:cfg["rootTest"]=phase
                     if not offline_save: cfg["testKeyPath"]=str(work/"key")
-                    if phase=="setup": cfg["secret"]=secret
+                    if phase in ("setup","tab","terml"): cfg["secret"]=secret
                     (work/"test.json").write_text(json.dumps(cfg),encoding="utf8")
                     proc=launch(str(FIXTURE_EXE),env={**os.environ,"MOON_TEST":str(work),"MOON_PORT":str(port)})
                     capture=launch("pwsh.exe","-NoProfile","-File",str(HERE/"capture.ps1"),str(proc.pid),str(work),creationflags=0x08000000)
@@ -345,10 +347,10 @@ async def main():
                     data=(work/"profile"/"workspace.sqlite3").read_bytes()
                     assert all(x.encode() not in data for x in [secret,"tester","127.0.0.1","NEVER_KEEP"])
                     if root_test:
-                        expected={"setup":(2,2),"restore":(6,6),"refused":(7,6),"review":(7,6),"key":(8,7),"key-refused":(9,7),"key-review":(9,7),"forget":(9,7)}[phase]
+                        expected={"setup":(2,2),"restore":(6,6),"refused":(7,6),"review":(7,6),"key":(8,7),"key-refused":(9,7),"key-review":(9,7),"forget":(9,7),"tab":(10,8),"terml":(12,10)}[phase]
                         print(phase,"login requests and completions",len(login_attempts),len(login_successes),flush=True)
                         assert (len(login_attempts),len(login_successes))==expected
-                        assert login_successes==['password']*min(6,expected[1])+['key']*max(0,expected[1]-6)
+                        assert login_successes==(['password']*6+['key','password','password','password'])[:expected[1]]
                         continue
                     expected=(0 if phase=="setup" else 2) + (0 if offline_save else 4)
                     extra_keys=2 if phase=="restore" and not offline_save else 0

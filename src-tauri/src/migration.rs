@@ -409,8 +409,16 @@ fn moba(batch: &mut Batch, name: &str, group: &str, line: &str) {
     };
     let slots: Vec<_> = data.split('%').take(26).collect();
     let get = |i: usize| slots.get(i).copied().unwrap_or("").trim();
+    if get(0) == "14" && !get(1).is_empty() {
+        // Never execute a command or distro argument supplied by an export.
+        let mut fields = Fields::new();
+        take_field(&mut fields, "HostName", "wsl");
+        let options = Options { shell: "wsl".into(), ..Options::default() };
+        batch.warn("WSL shortcuts open your default WSL distribution. Startup commands are omitted.");
+        return batch.push("MobaXterm", name, group, "local", &fields, options);
+    }
     if get(0) != "0" || slots.len() < 3 {
-        return batch.skip("Non-SSH MobaXterm sessions");
+        return batch.skip("Unsupported MobaXterm sessions");
     }
     if !get(8).is_empty() || !matches!(get(19), "" | "0") {
         return batch.skip("Unsupported proxy or gateway");
@@ -1185,4 +1193,20 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn wsl_bookmark_uses_only_builtin_shell() {
+    let mut batch = Batch::default();
+    sections(&mut batch, "[Bookmarks]\nWSL-Ubuntu=#105#14%Ubuntu%DO_NOT_RUN%", false);
+    let rows = batch.finish();
+    let profile = &rows["rows"][0]["profile"];
+    assert_eq!(profile["transport"], "local");
+    assert_eq!(profile["options"]["shell"], "wsl");
+    assert!(!rows.to_string().contains("DO_NOT_RUN"));
+    let db = crate::store::Db(rusqlite::Connection::open_in_memory().unwrap());
+    db.0.execute_batch("CREATE TABLE vault(id INTEGER PRIMARY KEY, data BLOB NOT NULL);").unwrap();
+    db.request("migrationSave", &json!({"profiles":[profile]})).unwrap();
+    assert!(db.request("migrationSave", &json!({"profiles":[profile]})).is_err());
 }

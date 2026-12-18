@@ -516,7 +516,7 @@ export class Remote {
       if (
         !e.altKey &&
         !e.metaKey &&
-        ((e.ctrlKey && e.shiftKey && (k === 'f' || k === 'v')) ||
+        ((e.ctrlKey && (k === 'v' || (e.shiftKey && k === 'f'))) ||
           (e.shiftKey && !e.ctrlKey && k === 'insert'))
       ) {
         e.preventDefault()
@@ -650,7 +650,7 @@ export class Remote {
       btn('Copy selection or visible terminal', Copy, () =>
         this.term.hasSelection() ? this.copySelection() : this.copyScreen(),
       ),
-      btn('Paste (Ctrl+Shift+V)', ClipboardPaste, () => this.paste()),
+      btn('Paste (Ctrl+V)', ClipboardPaste, () => this.paste()),
       this.pauseButton,
     )
     this.node.append(

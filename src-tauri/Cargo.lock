@@ -2460,14 +2460,17 @@ dependencies = [
 
 [[package]]
 name = "moonterm"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "arboard",
  "base64 0.22.1",
  "portable-pty",
  "reqwest",
+ "ring",
  "robotstxt",
+ "rsa",
  "rusqlite",
  "russh",
  "russh-sftp",

@@ -322,7 +322,8 @@ export class ConnectionFields {
       auth.dispatchEvent(new Event('change'))
     }
     this.host.required = this.port.required = address
-    this.user.required = ssh
+    // SSH and terminal sessions may leave the username empty; Connect then asks for it in the tab.
+    this.user.required = t === 'sftp'
     this.port.disabled = !address
     this.host.placeholder = ssh ? 'Hostname, IP or user@host:port' : 'Hostname or IP address'
     this.host.title = 'Paste an SSH, SFTP, TCP, Telnet or RDP address. Review before connecting.'

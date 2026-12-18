@@ -257,6 +257,27 @@ async fn handshake(p: &Profile, known: &[Value]) -> Result<Value> {
         inactivity_timeout: Some(limit),
         ..Default::default()
     };
+    // Prefer post-quantum hybrid key exchange. ML-KEM-1024 with NIST P-384 comes first,
+    // then ML-KEM-768 hybrids, before the classical algorithms. The library's default
+    // client list omits the NIST-curve ML-KEM hybrids, so add them explicitly. Servers that
+    // do not offer post-quantum key exchange still negotiate the strongest shared algorithm.
+    {
+        use russh::kex::{
+            MLKEM1024NISTP384_SHA384, MLKEM768NISTP256_SHA256, MLKEM768X25519_SHA256,
+        };
+        let order = [
+            MLKEM1024NISTP384_SHA384,
+            MLKEM768X25519_SHA256,
+            MLKEM768NISTP256_SHA256,
+        ];
+        let kex = config.preferred.kex.to_mut();
+        for name in order {
+            if !kex.contains(&name) {
+                kex.push(name);
+            }
+        }
+        kex.sort_by_key(|name| order.iter().position(|pq| pq == name).unwrap_or(order.len()));
+    }
     let algorithms = config.preferred.key.to_mut();
     algorithms.retain(|a| {
         matches!(
@@ -396,13 +417,11 @@ pub fn askpass() -> bool {
         if (key && message.contains("passphrase for key"))
             || (!key && message.trim_end().ends_with("password:"))
         {
-            if let Ok(bytes) = STANDARD.decode(cipher) {
-                if let Ok(secret) = store::protect(&bytes, false) {
-                    let mut out = std::io::stdout().lock();
-                    let _ = out.write_all(&secret);
-                    let _ = out.write_all(b"\n");
-                    let _ = out.flush();
-                }
+            if let Ok(secret) = store::unseal(&cipher) {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(&secret);
+                let _ = out.write_all(b"\n");
+                let _ = out.flush();
             }
         }
     }
@@ -558,8 +577,44 @@ impl std::fmt::Display for SignInRejected {
 }
 impl std::error::Error for SignInRejected {}
 
+fn password_refusal(message: &str, root: bool, terminal: bool) -> SignInRejected {
+    let methods = message.lines().rev().find_map(|line| {
+        line.rsplit_once("permission denied (")?.1.trim_end().strip_suffix(").")
+    });
+    if let Some(methods) = methods {
+        let offers = |name| methods.split(',').any(|m| m.trim() == name);
+        if !offers("password") {
+            if offers("keyboard-interactive") && terminal {
+                return SignInRejected("SSH sign-in was refused. The server offers interactive sign-in instead of direct password login. Select OpenSSH prompt, then Connect.");
+            }
+            if offers("publickey") {
+                return SignInRejected("SSH sign-in was refused. The server offers a key, but no direct password login for this user. Choose a private key or another account.");
+            }
+        } else if root {
+            return SignInRejected("SSH sign-in was refused. Check the password or use your regular account. The server may restrict root login.");
+        } else {
+            return SignInRejected("SSH sign-in was refused. Check the username and password. MoonTerm did not retry.");
+        }
+    }
+    SignInRejected("SSH sign-in was refused. Check the account and sign-in method. MoonTerm did not retry.")
+}
+
+#[test]
+fn password_rejection_guidance() {
+    let key = "sftp could not start. user@host: permission denied (publickey).";
+    let interactive = "permission denied (publickey,keyboard-interactive).";
+    let password = "permission denied (publickey,password).";
+    assert!(password_refusal(key, true, true).0.contains("private key"));
+    assert!(password_refusal(interactive, true, true).0.contains("OpenSSH prompt"));
+    assert!(!password_refusal(interactive, false, false).0.contains("OpenSSH prompt"));
+    assert!(password_refusal(password, true, true).0.contains("root"));
+    assert!(!password_refusal(password, false, true).0.contains("root"));
+    assert!(!password_refusal("permission denied", true, true).0.contains("root"));
+}
+
 pub struct Pending {
     pub link: Arc<Link>,
+    password_root: Option<bool>,
     file_cmd: Option<Command>,
     shell: Option<PendingShell>,
     prompt: bool,
@@ -575,13 +630,14 @@ pub fn start(
     secret: &str,
     saved_password: Option<String>,
     limit_agent: bool,
+    tab_password: bool,
 ) -> Result<Pending> {
     ensure!(
         pin["endpoint"] == p.endpoint() && pin["key"].is_string(),
         "Verify the host key first."
     );
     let path = store::root()?.join(format!("{}.pub", Uuid::new_v4()));
-    // A public key only, under a synthetic alias. Removed on close. No endpoint or user identity.
+    // Keep the address out of the temporary file while showing the real host in prompts.
     let public = PinFile(path.clone());
     let alg = s(pin, "algorithm");
     let allowed = if alg == "ssh-rsa" {
@@ -595,7 +651,13 @@ pub fn start(
         .write(true)
         .attributes(0x100)
         .open(&path)?;
-    writeln!(out, "moonterm {} {}", alg, s(pin, "key"))?;
+    // OpenSSH's hashed known_hosts format uses a fresh 20-byte salt and HMAC-SHA1.
+    use ring::{hmac, rand::{SecureRandom, SystemRandom}};
+    let mut salt = [0u8; 20];
+    SystemRandom::new().fill(&mut salt).map_err(|_| anyhow::anyhow!("Could not create host salt."))?;
+    let hash_key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt);
+    let digest = hmac::sign(&hash_key, p.host.as_bytes());
+    writeln!(out, "|1|{}|{} {} {}", STANDARD.encode(salt), STANDARD.encode(digest.as_ref()), alg, s(pin, "key"))?;
     drop(out);
     let identity = path.to_string_lossy().replace('\\', "/");
     let args = vec![
@@ -604,7 +666,7 @@ pub fn start(
         "-l".into(),
         p.user.clone(),
         "-oStrictHostKeyChecking=yes".into(),
-        "-oHostKeyAlias=moonterm".into(),
+        format!("-oHostKeyAlias={}", p.host),
         format!("-oUserKnownHostsFile=\"{identity}\""),
         "-oGlobalKnownHostsFile=NUL".into(),
         format!("-oHostKeyAlgorithms={allowed}"),
@@ -646,13 +708,23 @@ pub fn start(
             p.key,
         ]);
     }
-    if p.auth == "password" {
+    if tab_password {
+        ensure!(
+            p.auth == "interactive" && matches!(p.transport.as_str(), "ssh" | "terminal")
+                && secret.is_empty() && saved_password.is_none(),
+            "Enter the password only at the SSH terminal prompt."
+        );
+    } else if p.auth == "password" {
         ensure!(
             !secret.is_empty() || saved_password.is_some(),
             "Enter your password or use the OpenSSH prompt."
         );
+    }
+    if tab_password || p.auth == "password" {
         args.extend([
             "-oPreferredAuthentications=password".into(),
+            "-oPasswordAuthentication=yes".into(),
+            "-oBatchMode=no".into(),
             "-oPubkeyAuthentication=no".into(),
             "-oIdentityAgent=none".into(),
         ]);
@@ -669,6 +741,9 @@ pub fn start(
     shell.args(&args);
     file_cmd.args(&args);
     shell.env("TERM", &p.options.term);
+    if tab_password {
+        shell.env("SSH_ASKPASS_REQUIRE", "never");
+    }
     let mut environment = vec![];
     if !secret.is_empty() || saved_password.is_some() {
         let cipher = match saved_password {
@@ -679,7 +754,7 @@ pub fn start(
                 );
                 cipher
             }
-            None => STANDARD.encode(store::protect(secret.as_bytes(), true)?),
+            None => store::seal_secret(secret.as_bytes())?,
         };
         for (k, v) in [
             (
@@ -742,6 +817,7 @@ pub fn start(
     });
     Ok(Pending {
         link,
+        password_root: (p.auth == "password").then_some(p.user == "root"),
         shell: interactive,
         prompt: p.auth == "interactive",
         file_cmd: (p.transport == "sftp" || (p.transport == "ssh" && p.auth != "interactive"))
@@ -758,6 +834,7 @@ impl Pending {
     ) -> Result<Value> {
         let Pending {
             link,
+            password_root,
             shell,
             file_cmd,
             prompt,
@@ -779,6 +856,9 @@ impl Pending {
                         || message.contains("authentication failed")
                         || message.contains("no supported authentication methods")
                     {
+                        if let Some(root) = password_root {
+                            bail!(password_refusal(&message, root, link.combined));
+                        }
                         bail!(SignInRejected("SSH sign-in was refused. Check the username and sign-in method. MoonTerm did not retry."));
                     }
                     if link.combined

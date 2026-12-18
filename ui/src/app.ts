@@ -26,7 +26,7 @@ import {
   type PanelLayout,
 } from './panels'
 import { migrateProfiles, migrationProgress, editLogins } from './migration'
-import { preferences, withDefaults } from './preferences'
+import { preferences, withDefaults, fontStack } from './preferences'
 import {
   History,
   ListChecks,
@@ -125,7 +125,9 @@ import {
   SquareTerminal as ConsoleIcon,
   ServerCog,
 } from 'lucide'
-import { resolveTheme } from './themes'
+import { resolveTheme, terminalPalette } from './themes'
+import { Terminal as XTerm } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
 import { Palette, ShieldPlus } from 'lucide'
 import { setTheme, themeNames, themeGallery, systemTheme } from './themes'
 import { transferButton, openTransfers, busyJobs, report, configureBookmarks } from './files'
@@ -275,6 +277,7 @@ const shortcuts = [
   ['Select all terminal output', 'Ctrl+Shift+A'],
   ['Linux command suggestions', 'Ctrl+Space'],
   ['Insert suggestion without running', '→'],
+  ['Paste into terminal', 'Ctrl+V'],
   ['Paste into terminal', 'Ctrl+Shift+V'],
   ['Find in editor', 'Ctrl+F'],
   ['Save file', 'Ctrl+S'],
@@ -289,6 +292,82 @@ function help() {
     false,
     { cancel: '' },
   )
+}
+// Access and security events are stored sealed (RSA + AES-GCM + DPAPI) in the vault.
+function logEvent(kind: 'access' | 'security', what: string, p?: Profile, ok = true) {
+  const event: Record<string, unknown> = { kind, what: what.slice(0, 300), ok }
+  if (p) {
+    event.host = p.host
+    event.port = p.port
+    event.user = p.user
+  }
+  call('logEvent', { event }).catch(() => {})
+}
+type LogEntry = {
+  t: number
+  event: { kind?: string; what?: string; host?: string; port?: number; user?: string; ok?: boolean }
+}
+async function securityLog() {
+  if (raisePanel('securityLog')) return
+  let entries = await call<LogEntry[]>('readLog')
+  const filter = field('search', 'Filter access and security events')
+  const list = div('pins')
+  const clear = btn(
+    'Clear log',
+    Trash2,
+    async () => {
+      if (
+        !(await confirmAction(
+          'Clear the security log?',
+          'This removes the encrypted access and security history stored for this Windows account.',
+          'Clear log',
+          true,
+        ))
+      )
+        return
+      await call('clearLog')
+      entries = []
+      draw()
+    },
+    'small',
+    'Clear log',
+  )
+  const body = div('dialogBody', div('row', filter, span('spacer'), clear), list)
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase()
+    const shown = entries
+      .slice()
+      .reverse()
+      .filter((e) => JSON.stringify(e.event).toLowerCase().includes(q))
+    list.replaceChildren()
+    if (!shown.length)
+      list.append(
+        div(
+          'empty',
+          icon(History, 30),
+          el('b', '', 'No events'),
+          span('muted', 'Connections, saved logins and host key decisions will appear here.'),
+        ),
+      )
+    for (const e of shown.slice(0, 300)) {
+      const ev = e.event
+      const target = [ev.user, ev.host].filter(Boolean).join('@') + (ev.port ? ':' + ev.port : '')
+      list.append(
+        div(
+          'pin',
+          div(
+            'row',
+            el('b', 'grow', (ev.kind === 'security' ? 'Security · ' : 'Access · ') + (ev.what || '')),
+            span('muted', new Date(e.t).toLocaleString()),
+          ),
+          span('muted', (ev.ok === false ? 'Failed · ' : 'OK · ') + target),
+        ),
+      )
+    }
+  }
+  filter.oninput = draw
+  draw()
+  await panel('Security log', body, 'Done', false, { cancel: '' })
 }
 async function hostKeys() {
   if (raisePanel('hostKeys')) return
@@ -454,6 +533,7 @@ class Tab {
       )
         return
       const ids = await call<string[]>('forgetPassword', { profile: p })
+      logEvent('security', 'Saved password removed', p)
       profiles = await call<Profile[]>('loginProfiles')
       await syncLogins(ids)
       toast('Saved password removed')
@@ -461,7 +541,20 @@ class Tab {
     'small',
     'Forget password',
   )
-  readonly passwordTools = div('passwordTools', this.remember.node, this.savedBadge, this.forget)
+  private readonly tabPassword = btn(
+    'Open SSH only and type your password at the hidden terminal prompt. No password is saved.',
+    Terminal,
+    async () => {
+      if (this.connecting || this.remote || this.secret.value || this.method !== 'password') return
+      if (!['ssh', 'terminal'].includes(this.connection.transport) || !this.valid()) return
+      this.editedMode = false
+      this.setAuth('interactive')
+      await this.start(false, true)
+    },
+    'small',
+    'Enter password in tab',
+  )
+  readonly passwordTools = div('passwordTools', this.remember.node, this.savedBadge, this.forget, this.tabPassword)
   readonly key = field('text', 'Choose a private key file')
   readonly auth = picker(['SSH agent', 'Private key', 'Password', 'OpenSSH prompt'], 'SSH agent')
   readonly keyField = div('keyField')
@@ -509,12 +602,15 @@ class Tab {
   private since = 0
   private timer?: number
   private needsSecret = false
+  private loginTerm?: XTerm
+  private loginTermBox?: HTMLElement
+  private loginOffer?: { user: string; secret: string }
   private result?: { home?: string; fileError?: string }
   private drop = false
   constructor(profile?: Profile) {
     const control = (pic: Parameters<typeof icon>[0], input: HTMLInputElement, ...extra: Node[]) =>
       div('inputIcon', icon(pic, 17), input, ...extra)
-    this.user.required = this.host.required = this.port.required = true
+    this.host.required = this.port.required = true
     this.host.maxLength = 255
     this.user.maxLength = 256
     this.port.min = '1'
@@ -594,7 +690,7 @@ class Tab {
     )
     this.form.onsubmit = (e) => {
       e.preventDefault()
-      run(() => this.start())
+      run(() => this.submit())
     }
     this.form.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.isComposing) {
@@ -913,6 +1009,7 @@ class Tab {
             : 'Enable to sign in as root when you open this saved session. Applies to this host only.'
     }
     this.passwordTools.hidden = this.method !== 'password'
+    this.tabPassword.hidden = !!this.secret.value || !['ssh', 'terminal'].includes(kind(p))
     if (this.passwordTools.hidden) return
     this.secret.placeholder =
       stored && !this.loginRejected ? 'Use saved password or type a replacement' : 'Enter password'
@@ -963,6 +1060,17 @@ class Tab {
     this.connection.parseAddress()
     if (!this.form.reportValidity()) return false
     if (!secure(this.connection.transport)) return true
+    if (!this.user.value.trim()) {
+      const loginInTerminal =
+        ['ssh', 'terminal'].includes(this.connection.transport) &&
+        (this.method === 'password' ||
+          this.method === 'interactive' ||
+          (this.method === 'agent' && !this.key.value))
+      if (!loginInTerminal) {
+        this.problem('Enter a username.')
+        return false
+      }
+    }
     if (this.method === 'key' && /\.ppk$/i.test(this.key.value)) {
       this.problem('Choose a key in OpenSSH format. PuTTY .ppk files require conversion first.')
       return false
@@ -997,6 +1105,18 @@ class Tab {
   }
   problem(message: string) {
     this.error.replaceChildren(icon(CircleAlert), span('grow', message))
+    if (this.loginRejected && this.method === 'password' && this.connection.transport === 'ssh') {
+      const key = message.includes('Choose a private key')
+      const label = key ? 'Choose key' : 'OpenSSH prompt'
+      this.error.append(
+        btn(label, key ? KeyRound : Terminal, () => {
+          this.setAuth(key ? 'key' : 'interactive')
+          this.error.hidden = true
+          if (key) this.key.focus()
+          else this.auth.focus()
+        }, 'small', label),
+      )
+    }
     if (this.loginRejected && this.method !== 'password' && !(this.method === 'agent' && this.name))
       this.error.append(
         btn(
@@ -1174,6 +1294,7 @@ class Tab {
     else if (tab.method === 'password' || tab.needsSecret) tab.secret.focus()
   }
   ended(reason: string, review: boolean) {
+    logEvent('security', 'Session ended: ' + reason, this.profile, !review)
     if (review) {
       this.loginRejected = true
       this.loginMode = 'review'
@@ -1282,11 +1403,14 @@ class Tab {
     }
     if (probe.state === 'trusted') {
       this.events.record('Host key matched')
+      logEvent('access', 'Host key matched', this.profile)
       return true
     }
     const changed = probe.state === 'changed'
-    if (changed) this.events.record('Host key mismatch. Sign-in stopped.', true)
-    else this.phase('Waiting for fingerprint review')
+    if (changed) {
+      this.events.record('Host key mismatch. Sign-in stopped.', true)
+      logEvent('security', 'Host key changed. Sign-in stopped.', this.profile, false)
+    } else this.phase('Waiting for fingerprint review')
     const row = (name: string, pin: Pin) =>
       div('grow', el('b', '', name + ' · ' + pin.algorithm), el('code', 'block', pin.fingerprint))
     const content = div(
@@ -1337,12 +1461,14 @@ class Tab {
     this.verdict = undefined
     if (this.session !== session) return false
     this.events.record(ok ? 'Host key approved' : 'Host key rejected', !ok)
+    logEvent('security', ok ? 'Host key approved' : 'Host key rejected', this.profile, ok)
     if (!ok) this.secret.value = ''
     this.error.hidden = true
     return ok
   }
-  async start(automatic = false) {
+  async start(automatic = false, tabPassword = false, fromTerminalLogin = false) {
     if (this.connecting || this.remote || !this.valid(true)) return
+    if (!fromTerminalLogin) this.loginOffer = undefined
     const profile = this.profile
     const remember = this.wantsSave
     const rootSetup = profile.user === 'root' && secure(kind(profile)) && this.editedMode
@@ -1386,6 +1512,7 @@ class Tab {
         profile: this.profile,
         session,
         verified: true,
+        tabPassword,
         automatic,
         limitAgent: prefs.limitAgent,
         useSaved: secure(transport) && !this.secret.value && hasPassword(this.profile),
@@ -1427,6 +1554,7 @@ class Tab {
       if (this.remote) (this.remote as Remote).end(String(e))
       else {
         const message = e instanceof Error ? e.message : String(e)
+        logEvent('security', 'Connection failed: ' + message, profile, false)
         if (
           /too many authentication attempts|SSH sign-in was refused|Saved sign-in changed or paused/i.test(
             message,
@@ -1480,6 +1608,7 @@ class Tab {
     this.events.record(
       this.connection.transport === 'sftp' ? 'File session opened' : 'Terminal opened',
     )
+    logEvent('access', 'Connected', this.profile)
     this.setup.remove()
     this.meter = new Activity(
       this.session,
@@ -1517,8 +1646,182 @@ class Tab {
     this.render()
     if (active === this) side()
     this.remote.mount()
+    this.offerLoginSave()
     this.finishFiles()
     status()
+  }
+  terminalLoginAvailable() {
+    return (
+      ['ssh', 'terminal'].includes(this.connection.transport) &&
+      (this.method === 'password' || this.method === 'interactive') &&
+      !this.user.value.trim()
+    )
+  }
+  private async submit() {
+    if (this.connecting || this.remote) return
+    if (
+      ['ssh', 'terminal'].includes(this.connection.transport) &&
+      !this.user.value.trim() &&
+      this.method === 'agent' &&
+      !this.key.value
+    )
+      this.setAuth('password')
+    if (this.terminalLoginAvailable()) return this.terminalLogin()
+    return this.start()
+  }
+  // A host and port are enough to connect. The username and password are typed at a
+  // terminal prompt in the tab, like a classic SSH client.
+  async terminalLogin() {
+    if (this.connecting || this.remote || this.loginTerm) return
+    const host = this.host.value.trim().replace(/^\[(.+)\]$/, '$1')
+    const port = Number(this.port.value)
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      this.error.hidden = true
+      this.form.reportValidity()
+      this.problem('Enter a hostname or IP address and a port between 1 and 65535.')
+      return
+    }
+    const term = new XTerm({
+      fontFamily: fontStack(prefs),
+      fontSize: prefs.fontSize,
+      cursorBlink: prefs.blink,
+      cursorStyle: prefs.cursor,
+      allowTransparency: false,
+      theme: terminalPalette(resolveTheme(this.profile.options?.palette || prefs.theme)),
+      disableStdin: false,
+    })
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    const box = div('termLogin')
+    this.loginTerm = term
+    this.loginTermBox = box
+    this.page.append(box)
+    this.setup.hidden = true
+    term.open(box)
+    try {
+      fit.fit()
+    } catch {
+      /* the box is measured again on the next frame */
+    }
+    term.focus()
+    term.write('MoonTerm SSH  \u00b7  ' + host + ':' + port + '\r\n\r\n')
+    term.write('login as: ')
+    let stage: 'user' | 'pass' = 'user'
+    let user = ''
+    let pass = ''
+    let closed = false
+    const finish = async (cancel: boolean) => {
+      if (closed) return
+      closed = true
+      term.dispose()
+      box.remove()
+      this.loginTerm = undefined
+      this.loginTermBox = undefined
+      this.setup.hidden = false
+      if (cancel || !user || !pass) {
+        this.host.focus()
+        return
+      }
+      this.setAuth('password')
+      this.user.value = user
+      this.secret.value = pass
+      this.editedMode = false
+      this.loginRejected = false
+      this.loginOffer = { user, secret: pass }
+      await this.start(false, false, true)
+    }
+    term.onData((text) => {
+      if (closed) return
+      for (const ch of text) {
+        if (ch === '\x03') {
+          term.write('^C\r\n')
+          finish(true)
+          return
+        }
+        if (stage === 'user') {
+          if (ch === '\r' || ch === '\n') {
+            if (!user) continue
+            term.write('\r\n')
+            stage = 'pass'
+            term.write(user + '@' + host + "'s password: ")
+            continue
+          }
+          if (ch === '\x7f' || ch === '\b') {
+            if (user) {
+              user = user.slice(0, -1)
+              term.write('\b \b')
+            }
+            continue
+          }
+          if (ch < ' ') continue
+          user += ch
+          term.write(ch)
+        } else {
+          if (ch === '\r' || ch === '\n') {
+            term.write('\r\n')
+            finish(false)
+            return
+          }
+          if (ch === '\x7f' || ch === '\b') {
+            if (pass) pass = pass.slice(0, -1)
+            continue
+          }
+          if (ch < ' ') continue
+          pass += ch
+        }
+      }
+    })
+    window.setTimeout(() => {
+      if (this.loginTerm === term) {
+        try {
+          fit.fit()
+        } catch {
+          /* ignore */
+        }
+        term.focus()
+      }
+    }, 60)
+  }
+  private offerLoginSave() {
+    const offer = this.loginOffer
+    this.loginOffer = undefined
+    if (!offer || !this.remote) return
+    const bar = div(
+      'saveLoginBar',
+      icon(ShieldCheck, 16),
+      span(
+        'grow',
+        'Save login for ' +
+          offer.user +
+          '@' +
+          this.host.value.trim() +
+          '? It is stored with RSA and AES encryption for this Windows account only.',
+      ),
+      btn(
+        'Save login',
+        ShieldCheck,
+        async () => {
+          bar.remove()
+          try {
+            const profile: Profile = { ...this.profile, user: offer.user, auth: 'password' }
+            profiles = await call<Profile[]>('saveProfile', {
+              profile,
+              remember: true,
+              secret: offer.secret,
+            })
+            await syncLogins()
+            toast('Login saved. Only this Windows account can decrypt it.')
+            logEvent('access', 'Login saved (encrypted)', profile)
+          } catch (e) {
+            toast(e instanceof Error ? e.message : String(e), true)
+          }
+        },
+        'small primary',
+        'Save login',
+      ),
+      btn('Not now', X, () => bar.remove(), 'small', 'Not now'),
+    )
+    this.remote.node.prepend(bar)
   }
 }
 function markMinimized(tab: Tab, value: boolean) {
@@ -2216,7 +2519,7 @@ function status() {
     footer.append(
       span('row', icon(Network, 14), count + ' active ' + (count === 1 ? 'session' : 'sessions')),
       span('spacer'),
-      span('', 'MoonTerm 1.9.1'),
+      span('', 'MoonTerm 1.9.2'),
     )
   }
 }
@@ -2913,6 +3216,7 @@ function init() {
     item('Themes', Palette, gallery),
     item('Snippets', Braces, () => (snippets.length ? commands() : snippet())),
     item('Host keys', ShieldCheck, hostKeys),
+    item('Security log', History, securityLog),
     item('Keyboard shortcuts', Keyboard, help),
     item('AI assistant', Sparkles, assistant),
     item('Settings', Gear, settings),

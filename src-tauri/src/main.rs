@@ -175,7 +175,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
         }
         "settings" | "layouts" | "panels" | "snippets" | "saveProfile" | "importProfiles"
         | "migrationSave" | "deleteProfile" | "forget" | "passwordStatus" | "forgetPassword"
-        | "updateLogins" | "loginProfiles" | "askLogin" => {
+        | "updateLogins" | "loginProfiles" | "askLogin" | "logEvent" | "readLog" | "clearLog" => {
             return state.db(|db| db.request(op, &m))
         }
         "hosts" => return state.db(ssh::dashboard),
@@ -358,6 +358,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                 s(&m, "secret"),
                 saved_password,
                 m["limitAgent"] != false,
+                m["tabPassword"] == true,
             )?;
             publish_connection(&state.keys, &id, &probe, || {
                 state.links.lock().unwrap().insert(id.clone(), pending.link.clone());

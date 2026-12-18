@@ -1,6 +1,6 @@
 [package]
 name = "moonterm"
-version = "1.9.1"
+version = "1.9.2"
 edition = "2021"
 build = "build.rs"
 
@@ -20,10 +20,13 @@ anyhow = "1"
 rusqlite = {version="0.44",features=["bundled"]}
 portable-pty = "0.9"
 russh-sftp = {version="4",features=["raw-string"]}
-russh = {version="=0.66.1", default-features=false, features=["ring","key-rsa","key-ecdsa","cipher-aes-ctr","cipher-aes-gcm","kex-ecdh","kex-dh","kex-mlkem"]}
+russh = {version="=0.66.1", default-features=false, features=["ring","key-rsa","key-ecdsa","cipher-aes-ctr","cipher-aes-gcm","kex-ecdh","kex-dh","kex-mlkem","kex-mlkem-nistp"]}
 tokio = {version="1",features=["process","io-util","sync","time","rt-multi-thread","net","fs"]}
 base64 = "0.22"
+ring = "0.17"
 sha2 = "0.10"
+rsa = "0.10"
+aes-gcm = "0.11"
 uuid = {version="1",features=["v4"]}
 windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Security_Cryptography","Win32_System_Console","Win32_System_Threading","Win32_System_Memory","Win32_System_SystemInformation","Win32_Storage_FileSystem","Win32_Graphics_Gdi","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_System_Diagnostics_ToolHelp"]}
 arboard = {version="3.6",default-features=false}

@@ -162,6 +162,22 @@ Use this option only for a server and account where you already have permission 
 
 A refused automatic sign-in can mark the profile **Review**. A terminal-only connection also pauses if OpenSSH exits with status 255 in its first 30 seconds. This can indicate a network problem. Check the address, account and sign-in method. To enable automatic sign-in again, reopen the profile and check **Automatic root login**. When replacing a stored password, select **Update saved password**. Editing the account, host or port clears a password still being typed.
 
+### Sign in inside the terminal (host and port only)
+
+An SSH session can be saved with only a host and port. Select it and click **Connect** with the username field empty: MoonTerm opens the tab and prompts `login as:` and `<user>@<host>'s password:` inside the terminal. The username is echoed; the password is not. Press Ctrl+C to cancel. Type or paste the password with Ctrl+V, Ctrl+Shift+V, Shift+Insert or right-click. After a successful sign-in MoonTerm offers **Save login**; choose **Not now** to keep it unsaved. A saved login is bound to that host, port, username and server key, and signs in on the next click.
+
+### Saved login encryption
+
+Saved logins use two layers of encryption. Each login is encrypted with AES-256-GCM using a fresh random key and nonce. That key is wrapped with a per-user RSA-3072 vault key, and both the vault key and the sealed login are protected with Windows DPAPI for the current Windows account only. The saved username, address and password are stored inside sealed records, so copying `workspace.sqlite3` to another account or PC does not reveal them. Earlier single-layer saved logins remain readable and are upgraded the next time the password is saved.
+
+### Security log
+
+The sidebar **Security log** shows access and security events: host key decisions, successful connections, refused logins and saved-login changes. The log is sealed with the same RSA, AES-GCM and DPAPI protection and is kept to the last 500 entries. **Clear log** removes it after confirmation. The log is visible only inside MoonTerm for this Windows account.
+
+### Post-quantum key exchange
+
+The host-key check prefers post-quantum hybrid key exchange: ML-KEM-1024 with NIST P-384 first, then ML-KEM-768 hybrids, before the classical algorithms. Servers that offer ML-KEM, such as OpenSSH 10, negotiate the post-quantum hybrid they support. The Windows OpenSSH session client decides the key exchange for the terminal itself; servers without a shared post-quantum algorithm still connect with the strongest classical algorithm they share.
+
 ### Click to sign in
 
 Select an SSH or SFTP session from **Saved**, press Enter on a search result or choose a host in the command palette. The default **Connect when ready** uses the saved username and sign-in method. A saved password, agent or configured OpenSSH key can start a connection immediately. **OpenSSH prompt** starts interactive sign-in in the terminal. First contact still needs fingerprint approval. A changed key stops sign-in.
@@ -342,7 +358,7 @@ To include more names in a combined SSH and SFTP tab, select **Terminal actions 
 | Ctrl+C | Copy selected text or interrupt with no selection |
 | Ctrl+Shift+A | Select all terminal output |
 | Ctrl+Shift+C / Ctrl+Insert | Copy selected terminal text |
-| Ctrl+Shift+V / Shift+Insert | Paste in the terminal |
+| Ctrl+V / Ctrl+Shift+V / Shift+Insert | Paste in the terminal |
 | Ctrl+Space / → / Esc | Show more command suggestions, insert a choice or dismiss |
 | Ctrl+Shift+F | Search terminal output |
 | F5 | Refresh remote files |
@@ -351,7 +367,7 @@ Drag tabs to reorder them. Right-click a tab to rename it, duplicate it or chang
 
 ## Data and signing
 
-MoonTerm stores its sessions, settings, host pins, snippets, local notebook, remembered SSH passwords, remembered Crowbot keys, window geometry and layouts as DPAPI-protected values in SQLite at %LOCALAPPDATA%\MoonTerm\workspace.sqlite3. Protection is scoped to the current Windows user. Copying the EXE to another machine does not carry these records with it. A saved SSH password is matched to a profile ID, username, address, port and approved host fingerprint. An offline save binds to the verified fingerprint on first use if no pin exists. Duplicating a session with a new ID leaves the stored password behind. Editing the login, removing the session or forgetting its host pin removes the stored password. Active SSH sessions can still reuse their in-memory encrypted value until closed. Windows user protection does not isolate data from other software running as that account. A temporary OpenSSH pin file contains the public host key under a synthetic alias. OpenSSH receives secrets through an askpass helper using a DPAPI-encrypted value during an active session. User files and the WebView2 runtime profile are separate from the encrypted database. This build has no cloud sync, session recording or telemetry service. Hosted chat is optional and initiated from F6.
+MoonTerm stores its sessions, settings, host pins, snippets, local notebook, remembered SSH passwords, remembered Crowbot keys, window geometry and layouts as DPAPI-protected values in SQLite at %LOCALAPPDATA%\MoonTerm\workspace.sqlite3. Protection is scoped to the current Windows user. Copying the EXE to another machine does not carry these records with it. A saved SSH password is matched to a profile ID, username, address, port and approved host fingerprint. An offline save binds to the verified fingerprint on first use if no pin exists. Duplicating a session with a new ID leaves the stored password behind. Editing the login, removing the session or forgetting its host pin removes the stored password. Active SSH sessions can still reuse their in-memory encrypted value until closed. Windows user protection does not isolate data from other software running as that account. A temporary OpenSSH pin file contains the public host key with a salted OpenSSH host hash so that password prompts can show the real hostname. OpenSSH receives secrets through an askpass helper using a DPAPI-encrypted value during an active session. User files and the WebView2 runtime profile are separate from the encrypted database. This build has no cloud sync, session recording or telemetry service. Hosted chat is optional and initiated from F6.
 
 MoonTerm 1.9.1 is unsigned. Windows may display an unknown publisher warning. Compare the SHA-256 hash of MoonTerm.exe with SHA256SUMS.txt from the GitHub release. The signature verification script applies only to signed builds.
 

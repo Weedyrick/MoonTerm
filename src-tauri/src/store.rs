@@ -67,11 +67,118 @@ pub fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
 }
 pub const SESSIONS: i64 = 1;
 pub const HOSTS: i64 = 2;
+// Saved logins use two independent layers: AES-256-GCM with a fresh key and nonce per
+// login, whose key is wrapped with a per-user RSA-3072 vault key. The vault key and the
+// whole envelope are each protected with Windows DPAPI for the current account only.
+const VAULT_KEY: i64 = 11;
+const SEAL_MAGIC: &[u8; 4] = b"MTV2";
+type AesKey = aes_gcm::Key<aes_gcm::Aes256Gcm>;
+type AesNonce = aes_gcm::Nonce<aes_gcm::aes::cipher::consts::U12>;
+
+fn vault_key(db: &Db) -> Result<rsa::PrivateKey> {
+    use rsa::{
+        pkcs8::{DecodePrivateKey, EncodePrivateKey},
+        Generate, PrivateKey,
+    };
+    let stored = db.get(VAULT_KEY)?;
+    if let Some(encoded) = stored["key"].as_str() {
+        let der = protect(&STANDARD.decode(encoded).context("Damaged vault key.")?, false)?;
+        return PrivateKey::from_pkcs8_der(&der)
+            .map_err(|_| anyhow::anyhow!("Stored vault key is unreadable."));
+    }
+    let key = PrivateKey::try_generate()
+        .map_err(|_| anyhow::anyhow!("Could not create the vault key."))?;
+    let der = key
+        .to_pkcs8_der()
+        .map_err(|_| anyhow::anyhow!("Could not encode the vault key."))?;
+    let sealed = STANDARD.encode(protect(der.as_bytes(), true)?);
+    db.set(VAULT_KEY, &json!({"key": sealed}))?;
+    Ok(key)
+}
+
+pub fn seal(db: &Db, secret: &[u8]) -> Result<String> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm,
+    };
+    use ring::rand::{SecureRandom, SystemRandom};
+    use rsa::sha2::Sha256;
+    let public = vault_key(db)?.to_public_key();
+    let rng = SystemRandom::new();
+    let mut raw = [0u8; 32];
+    let mut nonce = [0u8; 12];
+    rng.fill(&mut raw)
+        .map_err(|_| anyhow::anyhow!("Could not generate a vault key."))?;
+    rng.fill(&mut nonce)
+        .map_err(|_| anyhow::anyhow!("Could not generate a vault nonce."))?;
+    let cipher = Aes256Gcm::new(&AesKey::from(raw));
+    let ct = cipher
+        .encrypt(&AesNonce::from(nonce), secret)
+        .map_err(|_| anyhow::anyhow!("Could not encrypt the saved login."))?;
+    let wrapped = public
+        .oaep_encrypt::<Sha256>(&raw)
+        .map_err(|_| anyhow::anyhow!("Could not wrap the vault key."))?;
+    let mut inner = Vec::with_capacity(SEAL_MAGIC.len() + 12 + 2 + wrapped.len() + ct.len());
+    inner.extend_from_slice(SEAL_MAGIC);
+    inner.extend_from_slice(&nonce);
+    inner.extend_from_slice(&(wrapped.len() as u16).to_le_bytes());
+    inner.extend_from_slice(&wrapped);
+    inner.extend_from_slice(&ct);
+    Ok(STANDARD.encode(protect(&inner, true)?))
+}
+
+pub fn unseal_with(db: &Db, cipher: &str) -> Result<Vec<u8>> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm,
+    };
+    use rsa::sha2::Sha256;
+    let inner = protect(
+        &STANDARD
+            .decode(cipher.trim())
+            .context("Damaged saved login.")?,
+        false,
+    )?;
+    if !inner.starts_with(SEAL_MAGIC) {
+        // Earlier single-layer DPAPI saved logins stay readable.
+        return Ok(inner);
+    }
+    let rest = &inner[SEAL_MAGIC.len()..];
+    ensure!(rest.len() >= 12 + 2 + 16, "Damaged saved login.");
+    let nonce = &rest[..12];
+    let wrapped_len = u16::from_le_bytes([rest[12], rest[13]]) as usize;
+    ensure!(rest.len() >= 14 + wrapped_len + 16, "Damaged saved login.");
+    let wrapped = &rest[14..14 + wrapped_len];
+    let ct = &rest[14 + wrapped_len..];
+    let raw = vault_key(db)?
+        .oaep_decrypt::<Sha256>(wrapped)
+        .map_err(|_| anyhow::anyhow!("Saved login could not be unlocked."))?;
+    ensure!(raw.len() == 32, "Damaged saved login.");
+    let mut raw_key = [0u8; 32];
+    raw_key.copy_from_slice(&raw);
+    let mut nonce_key = [0u8; 12];
+    nonce_key.copy_from_slice(nonce);
+    Aes256Gcm::new(&AesKey::from(raw_key))
+        .decrypt(&AesNonce::from(nonce_key), ct)
+        .map_err(|_| anyhow::anyhow!("Saved login could not be decrypted."))
+}
+
+// The askpass helper runs as a separate process and opens the same per-user vault.
+pub fn unseal(cipher: &str) -> Result<Vec<u8>> {
+    unseal_with(&Db::open()?, cipher)
+}
+
+pub fn seal_secret(secret: &[u8]) -> Result<String> {
+    seal(&Db::open()?, secret)
+}
+
 const PREFS: i64 = 3;
 const SNIPPETS: i64 = 4;
 const LAYOUTS: i64 = 5;
 const PANELS: i64 = 8;
 const LOGINS: i64 = 10;
+// Sealed access and security log. Only this Windows account can open it.
+const AUDIT: i64 = 12;
 pub struct Db(pub Connection);
 #[cfg(test)]
 mod import_tests {
@@ -269,10 +376,13 @@ mod import_tests {
         assert!(db.saved_password(&profile, &pin).is_err());
         db.set(HOSTS, &json!({"127.0.0.1":pin})).unwrap();
         let cipher = db.saved_password(&profile, &pin).unwrap();
-        assert_eq!(
-            protect(&STANDARD.decode(cipher).unwrap(), false).unwrap(),
-            secret.as_bytes()
-        );
+        let inner = protect(&STANDARD.decode(&cipher).unwrap(), false).unwrap();
+        assert!(inner.starts_with(b"MTV2"));
+        assert_ne!(inner, secret.as_bytes());
+        assert_eq!(unseal_with(&db, &cipher).unwrap(), secret.as_bytes());
+        // Removing the per-user vault key makes the stored login unusable even inside this account.
+        db.0.execute("DELETE FROM vault WHERE id=?1", [VAULT_KEY]).unwrap();
+        assert!(unseal_with(&db, &cipher).is_err());
         for (field, value) in [
             ("user", json!("different")),
             ("host", json!("localhost")),
@@ -329,6 +439,23 @@ mod import_tests {
         assert_eq!(db.password_ids().unwrap(), json!([]));
     }
     #[test]
+    fn sealed_log_hides_access_and_security_events() {
+        let db = database();
+        db.request(
+            "logEvent",
+            &json!({"event":{"kind":"security","what":"Host key approved","host":"example.test","user":"root","port":22}}),
+        )
+        .unwrap();
+        let entries = db.request("readLog", &Value::Null).unwrap();
+        assert_eq!(entries.as_array().unwrap().len(), 1);
+        assert_eq!(entries[0]["event"]["user"], "root");
+        let stored = db.get(AUDIT).unwrap().to_string();
+        assert!(stored.contains("sealed"));
+        assert!(!stored.contains("example.test") && !stored.contains("Host key approved"));
+        db.request("clearLog", &Value::Null).unwrap();
+        assert_eq!(db.request("readLog", &Value::Null).unwrap(), json!([]));
+    }
+    #[test]
     fn import_limits_and_methods() {
         let db = database();
         for method in ["interactive", "password", "key"] {
@@ -377,12 +504,35 @@ impl Db {
     }
     // The encrypted password stays opaque until the OpenSSH askpass process needs it.
     // UI requests receive only the IDs of profiles with matching saved logins.
-    fn same_login(p: &Profile, entry: &Value) -> bool {
+    // Each login record is itself sealed, so the saved username and address are not
+    // readable from the database without the per-user RSA vault key.
+    fn open_login(&self, entry: &Value) -> Result<Value> {
+        if let Some(sealed) = entry["sealed"].as_str() {
+            return Ok(serde_json::from_slice(&unseal_with(self, sealed)?)?);
+        }
+        Ok(entry.clone())
+    }
+    fn same_login(&self, p: &Profile, entry: &Value) -> bool {
+        let Ok(entry) = self.open_login(entry) else {
+            return false;
+        };
         p.secure()
             && p.auth == "password"
             && !p.user.is_empty()
             && entry["endpoint"] == p.endpoint()
             && entry["user"] == p.user
+    }
+    fn audit_entries(&self) -> Result<Vec<Value>> {
+        let stored = self.get(AUDIT)?;
+        if let Some(sealed) = stored["sealed"].as_str() {
+            let bytes = unseal_with(self, sealed)?;
+            return Ok(serde_json::from_slice(&bytes).unwrap_or_default());
+        }
+        Ok(Vec::new())
+    }
+    fn save_audit(&self, entries: &[Value]) -> Result<()> {
+        let sealed = seal(self, &serde_json::to_vec(entries)?)?;
+        self.set(AUDIT, &json!({"sealed": sealed}))
     }
     // A failed saved sign-in must not silently repeat from another tab or after restart.
     // A delayed rejection must never affect a profile the user has since pointed elsewhere.
@@ -463,7 +613,7 @@ impl Db {
             .context("Damaged profiles")?
             .iter()
             .filter_map(|row| Profile::saved(row).ok())
-            .filter(|p| Self::same_login(p, &logins[&p.id]))
+            .filter(|p| self.same_login(p, &logins[&p.id]))
             .map(|p| p.id)
             .collect();
         Ok(json!(ids))
@@ -484,9 +634,13 @@ impl Db {
             );
             let endpoint = p.endpoint();
             let fingerprint = self.get(HOSTS)?[&endpoint]["fingerprint"].clone();
-            let cipher = STANDARD.encode(protect(secret.as_bytes(), true)?);
-            entries.insert(p.id.clone(),json!({"endpoint":endpoint,"user":p.user,"fingerprint":fingerprint,"cipher":cipher}));
-        } else if delete || !Self::same_login(p, entries.get(&p.id).unwrap_or(&Value::Null)) {
+            let cipher = seal(self, secret.as_bytes())?;
+            let record = json!({"endpoint":endpoint,"user":p.user,"fingerprint":fingerprint,"cipher":cipher});
+            entries.insert(
+                p.id.clone(),
+                json!({"sealed": seal(self, &serde_json::to_vec(&record)?)?}),
+            );
+        } else if delete || !self.same_login(p, entries.get(&p.id).unwrap_or(&Value::Null)) {
             if entries.remove(&p.id).is_none() {
                 return Ok(());
             }
@@ -499,9 +653,9 @@ impl Db {
     // in the same transaction. A password saved offline binds on first confirmed use.
     pub fn saved_password(&self, p: &Profile, pin: &Value) -> Result<String> {
         let mut logins = self.get(LOGINS)?;
-        let entry = &logins[&p.id];
+        let entry = self.open_login(&logins[&p.id])?;
         ensure!(
-            Self::same_login(p, entry)
+            self.same_login(p, &logins[&p.id])
                 && pin["endpoint"] == p.endpoint()
                 && pin["fingerprint"].is_string()
                 && self.get(HOSTS)?[p.endpoint()]["fingerprint"] == pin["fingerprint"]
@@ -512,7 +666,7 @@ impl Db {
                     .iter()
                     .any(|row| row["id"] == p.id
                         && Profile::saved(row)
-                            .is_ok_and(|stored| Self::same_login(&stored, entry))),
+                            .is_ok_and(|stored| self.same_login(&stored, &logins[&p.id]))),
             "Saved login unavailable for this session. Enter the password again."
         );
         ensure!(entry["fingerprint"].is_null() || entry["fingerprint"]==pin["fingerprint"],
@@ -522,7 +676,9 @@ impl Db {
             .context("Missing saved login.")?
             .to_owned();
         if entry["fingerprint"].is_null() {
-            logins[&p.id]["fingerprint"] = pin["fingerprint"].clone();
+            let mut updated = entry.clone();
+            updated["fingerprint"] = pin["fingerprint"].clone();
+            logins[&p.id] = json!({"sealed": seal(self, &serde_json::to_vec(&updated)?)?});
             self.set(LOGINS, &logins)?;
         }
         Ok(cipher)
@@ -564,7 +720,7 @@ impl Db {
                             && p.auth == "agent"
                             && !matches!(p.transport.as_str(), "local" | "serial")
                             || migrate
-                                && p.transport != "local"
+                                && (p.transport != "local" || p.options.shell == "wsl")
                                 && matches!(p.auth.as_str(), "agent" | "key" | "password")
                                 && (p.auth != "key" || crate::migration::valid_link(&p.key)))
                             && !p.name.trim().is_empty()
@@ -582,6 +738,23 @@ impl Db {
                 Ok(profiles)
             }
             "passwordStatus" => self.password_ids(),
+            "logEvent" => {
+                let event = m["event"].clone();
+                ensure!(event.is_object() && event.to_string().len() < 2000, "Invalid log event.");
+                let mut entries = self.audit_entries()?;
+                entries.push(json!({"t": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0), "event": event}));
+                if entries.len() > 500 {
+                    let extra = entries.len() - 500;
+                    entries.drain(..extra);
+                }
+                self.save_audit(&entries)?;
+                Ok(Value::Null)
+            }
+            "readLog" => Ok(json!(self.audit_entries()?)),
+            "clearLog" => {
+                self.save_audit(&[])?;
+                Ok(json!([]))
+            }
             "loginProfiles" => self.get(SESSIONS),
             "askLogin" => {
                 let attempted = Profile::from(&m["profile"])?;
@@ -637,7 +810,7 @@ impl Db {
                 for p in changes {
                     if entries
                         .get(&p.id)
-                        .is_some_and(|entry| !Self::same_login(&p, entry))
+                        .is_some_and(|entry| !self.same_login(&p, entry))
                     {
                         ensure!(
                             m["confirmForget"] == true,
@@ -672,7 +845,11 @@ impl Db {
                 logins
                     .as_object_mut()
                     .context("Damaged saved logins")?
-                    .retain(|_, entry| entry["endpoint"] != m["endpoint"]);
+                    .retain(|_, entry| {
+                        self.open_login(entry)
+                            .map(|e| e["endpoint"] != m["endpoint"])
+                            .unwrap_or(false)
+                    });
                 self.set(LOGINS, &logins)?;
                 self.reset_password_autologin(|old| old.endpoint() == s(m, "endpoint"))?;
                 self.set(HOSTS, &hosts)?;
