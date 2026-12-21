@@ -28,6 +28,7 @@ writeFileSync('dist/MoonTerm.ico', Buffer.concat([header, ...images]))
 await build({
   entryPoints: ['src/app.ts', 'src/style.css'],
   bundle: true,
+  format: 'esm',
   minify: true,
   legalComments: 'eof',
   loader: { '.woff2': 'file' },

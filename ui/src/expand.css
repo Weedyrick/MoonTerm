@@ -10,7 +10,7 @@
 }
 .transportPicker {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   padding: 0 16px;
   background: var(--side);
   border-bottom: 1px solid var(--line);
@@ -647,7 +647,7 @@ button.transport.selected {
     padding-inline: 8px;
   }
 }
-@container (max-width:405px) {
+@container (max-width:560px) {
   .transportPicker {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }

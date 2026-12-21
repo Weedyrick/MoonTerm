@@ -8,11 +8,13 @@ mod migration;
 mod monitor;
 mod options;
 mod pc;
+mod proxy;
 mod reader;
 mod ssh;
 mod store;
 mod telnet;
 mod windows;
+mod vm;
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -72,6 +74,14 @@ fn canceled_connection_cannot_publish_or_consume_a_new_probe() {
     publish_connection(&keys, "id", &new, || opened = true).unwrap();
     assert!(opened);
     assert!(publish_connection(&keys, "id", &new, || panic!()).is_err());
+}
+
+// Bind each probe to its route without retaining credentials in the probe cache.
+fn checked_route(profile: &Profile) -> Result<Value> {
+    let proxy = options::parse_proxy(&profile.options.proxy)?;
+    let authenticated = proxy.as_ref().is_some_and(|p| !p.user.is_empty());
+    ensure!(!profile.options.proxy_auth || authenticated, "Enter the proxy credentials before connecting.");
+    Ok(json!([proxy.map(|p| p.destination()), authenticated, profile.jump_target()]))
 }
 
 impl State {
@@ -153,6 +163,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
             state.jobs.lock().unwrap().remove(job);
             return result;
         }
+        "vm" => return tauri::async_runtime::spawn_blocking(move || vm::request(&m)).await?,
         "pcStats" | "pcInfo" | "pcConnections" => {
             return tauri::async_runtime::spawn_blocking(move || pc::read(s(&m, "op"))).await?
         }
@@ -183,6 +194,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
         "cryptoInfo" => {
             let profile = Profile::from(&m["profile"])?;
             ensure!(profile.secure(), "SSH profile required.");
+            checked_route(&profile)?;
             let pins = state.db(|db| {
                 let known = db.get(HOSTS)?;
                 let pin = known[profile.endpoint()].clone();
@@ -284,6 +296,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
             ensure!(uuid::Uuid::parse_str(&id).is_ok(), "Invalid session ID");
             let profile = Profile::from(&m["profile"])?;
             ensure!(profile.secure(), "SSH profile required.");
+            let route = checked_route(&profile)?;
             let saved = state.db(|db| db.get(HOSTS))?;
             let deadline = std::time::Duration::from_secs(profile.options.timeout as u64 + 3);
             let task = {
@@ -292,6 +305,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                     !pending.contains_key(&id),
                     "A host-key check is already running."
                 );
+                state.keys.lock().unwrap().remove(&id);
                 let task = tokio::spawn(async move {
                     tokio::time::timeout(deadline, ssh::probe(&profile, saved))
                         .await
@@ -300,17 +314,22 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                 pending.insert(id.clone(), task.abort_handle());
                 task
             };
+            let task_id = task.id();
             let result = task.await;
             let mut pending = state.probing.lock().unwrap();
-            ensure!(pending.remove(&id).is_some(), "Canceled.");
-            let answer = result.context("Host key check interrupted.")??;
-            if answer["state"] != "changed" {
+            // An older canceled probe must not consume a replacement for this tab.
+            ensure!(pending.get(&id).is_some_and(|handle| handle.id() == task_id), "Canceled.");
+            pending.remove(&id);
+            let mut answer = result.context("Host key check interrupted.")??;
+            answer["route"] = route;
+            if answer["state"] != "changed" && answer["jumpState"] != "changed" {
                 state.keys.lock().unwrap().insert(id, answer.clone());
             }
             return Ok(answer);
         }
         "connect" => {
             let profile = Profile::from(&m["profile"])?;
+            let route = checked_route(&profile)?;
             ensure!(uuid::Uuid::parse_str(&id).is_ok(), "Invalid session ID.");
             if !profile.secure() {
                 if profile.transport == "rdp" {
@@ -345,6 +364,7 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
                 .get(&id)
                 .cloned()
                 .context("Check the host key before connecting.")?;
+            ensure!(probe["route"] == route, "The connection route changed. Check the host key again.");
             ensure!(
                 probe["state"] == "trusted" || m["verified"] == true,
                 "Verify the server key first."
@@ -511,7 +531,15 @@ fn main() {
     if ssh::askpass() {
         return;
     }
+    store::prepare_local_storage().expect("Could not prepare the local MoonTerm folder");
     tauri::Builder::default()
+        .setup(|app| {
+            let config = &app.config().app.windows[0];
+            tauri::WebviewWindowBuilder::from_config(app, config)?
+                .data_directory(store::folder("WebView")?)
+                .build()?;
+            Ok(())
+        })
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![dispatch])
         .on_window_event(windows::event)

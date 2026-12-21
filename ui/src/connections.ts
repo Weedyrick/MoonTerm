@@ -13,7 +13,6 @@ import {
   ShieldCheck,
   Radio,
   ArrowRight,
-  Star,
 } from 'lucide'
 import {
   div,
@@ -26,7 +25,6 @@ import {
   labeled,
   check,
   panel,
-  toast,
   type Transport,
   type Profile,
   type LinkOptions,
@@ -42,6 +40,7 @@ export const transports = {
   telnet: ['Telnet', Globe, 23, 'Telnet console'],
   tcp: ['TCP', Network, 23, 'Raw TCP stream'],
   local: ['Local', Server, 1, 'Local shell'],
+  vnc: ['VNC', Monitor, 5900, 'VNC desktop'],
   rdp: ['RDP', Monitor, 3389, 'Remote desktop'],
 } as const
 export const kind = (p: Profile) => p.transport || 'ssh'
@@ -116,6 +115,8 @@ export async function nameSession(p: Profile, remember = false) {
   const name = field('text', 'Display name', p.name || readable(p))
   name.maxLength = 100
   name.required = true
+  name.pattern = '.*\\S.*'
+  name.title = 'Enter a session name with at least one visible character.'
   const group = field('text', 'e.g. Production', p.options?.group || '')
   group.maxLength = 50
   const favorite = check('Pin to the top', !!p.options?.favorite)
@@ -145,6 +146,7 @@ export class ConnectionFields {
   private strip = div('transportPicker')
   private row = div('transportFields')
   private extra = el('details', 'extraOptions')
+  private activeOptions = span('muted')
   private protocol: HTMLElement
   private hostRow: HTMLElement
   private userRow: HTMLElement
@@ -187,6 +189,7 @@ export class ConnectionFields {
   private dynamicForwards = el('textarea')
   private startCommand = field('text', 'Optional command to run after login')
   private note = span('muted')
+  private scanId = 0
   private sshPort = 22
   private last: Transport = 'ssh'
   private portFor(kind: Transport) {
@@ -207,6 +210,75 @@ export class ConnectionFields {
     this.choose(mode)
   }
   private group = ''
+  private proxyMode = select({ '': 'Direct', socks5: 'SOCKS5', http: 'HTTP CONNECT' })
+  private proxyHost = field('text', 'proxy.example.com')
+  private proxyPort = number(1, 65535, 1080)
+  private proxyAuth = check('Use proxy authentication', false)
+  private proxyUser = field('text', 'Proxy username')
+  private proxyPassword = field('password', 'Proxy password')
+  private proxyFields = div('proxyFields')
+  private proxyAddress() {
+    const host = this.proxyHost.value.trim()
+    if (/^[a-fA-F0-9:.]+$/.test(host) && host.includes(':') && URL.canParse('http://[' + host + ']/'))
+      return '[' + host + ']'
+    if (/^\[[a-fA-F0-9:.]+\]$/.test(host) && URL.canParse('http://' + host + '/')) return host
+    return /^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,254}$/.test(host) ? host : ''
+  }
+  private clearProxyCredentials() {
+    this.proxyUser.value = this.proxyPassword.value = ''
+  }
+  private drawProxy() {
+    const mode = this.proxyMode.value
+    this.proxyFields.replaceChildren()
+    this.proxyFields.hidden = !mode
+    if (!mode) return
+    const host = labeled('Proxy host', this.proxyHost)
+    const port = labeled('Proxy port', this.proxyPort)
+    host.classList.add('proxyHost')
+    port.classList.add('proxyPort')
+    this.proxyFields.append(div('proxyEndpoint', host, port), this.proxyAuth.node)
+    if (this.proxyAuth.box.checked) {
+      const user = labeled('Proxy username', this.proxyUser)
+      const password = labeled('Proxy password', this.proxyPassword)
+      user.classList.add('proxyUser')
+      password.classList.add('proxyPassword')
+      this.proxyFields.append(
+        div('optionGrid', user, password),
+        span('muted', 'Proxy credentials stay in this tab. Use a trusted network because the proxy receives them without encryption.'),
+      )
+    }
+    this.proxyFields.append(span('muted', 'The proxy resolves the server address. If the proxy fails, the connection stops.'))
+  }
+  validateProxy(connecting: boolean) {
+    if (!secure(this.transport) || !this.proxyMode.value) return true
+    const fail = (input: HTMLInputElement, message: string) => {
+      this.extra.open = true
+      input.setCustomValidity(message)
+      input.reportValidity()
+      input.setCustomValidity('')
+      return false
+    }
+    if (this.jump.value.trim()) return fail(this.jump, 'Choose either a jump host or a proxy.')
+    if (!this.proxyAddress()) return fail(this.proxyHost, 'Enter a proxy hostname or IP address without a port, scheme or credentials.')
+    if (!this.proxyPort.validity.valid) return fail(this.proxyPort, 'Enter a port from 1 to 65535.')
+    if (connecting && this.proxyAuth.box.checked) {
+      if (!this.proxyUser.value) return fail(this.proxyUser, 'Enter your proxy username.')
+      if (this.proxyMode.value === 'http' && this.proxyUser.value.includes(':'))
+        return fail(this.proxyUser, 'HTTP proxy usernames cannot contain a colon.')
+      for (const input of [this.proxyUser, this.proxyPassword]) {
+        if (new TextEncoder().encode(input.value).length > 255 || /[\p{Cc}\p{Cs}]/u.test(input.value))
+          return fail(input, 'Use up to 255 UTF-8 bytes without control characters.')
+      }
+    }
+    return true
+  }
+  private proxyURI(connecting: boolean) {
+    if (!secure(this.transport) || !this.proxyMode.value) return ''
+    const auth = connecting && this.proxyAuth.box.checked
+      ? encodeURIComponent(this.proxyUser.value) + ':' + encodeURIComponent(this.proxyPassword.value) + '@'
+      : ''
+    return this.proxyMode.value + '://' + auth + this.proxyAddress() + ':' + Number(this.proxyPort.value)
+  }
   private favorite = false
   get transport(): Transport {
     return this.last === 'ssh' && !this.withFiles.box.checked ? 'terminal' : this.last
@@ -236,11 +308,38 @@ export class ConnectionFields {
       area.spellcheck = false
     }
     this.jump.spellcheck = false
+    this.proxyAuth.node.classList.add('proxyAuth')
+    this.proxyPassword.autocomplete = 'new-password'
+    this.proxyUser.maxLength = this.proxyPassword.maxLength = 255
+    this.proxyMode.onchange = () => {
+      this.clearProxyCredentials()
+      this.proxyPort.value = this.proxyMode.value === 'http' ? '8080' : '1080'
+      this.drawProxy()
+      this.summarize()
+    }
+    this.proxyHost.oninput = this.proxyPort.oninput = () => this.clearProxyCredentials()
+    this.proxyAuth.box.onchange = () => {
+      this.clearProxyCredentials()
+      this.drawProxy()
+    }
     this.startCommand.spellcheck = false
+    this.startCommand.maxLength = 1000
+    this.folder.pattern = '\\s*/.*'
+    this.folder.title = 'Use an absolute path such as /var/www or leave blank for the server home.'
+    this.extra.addEventListener('invalid', () => (this.extra.open = true), true)
     this.serialPort.ariaLabel = 'COM port'
     this.serialPort.setAttribute('list', this.names.id)
     this.serialPort.pattern = '[Cc][Oo][Mm][1-9][0-9]{0,4}'
     this.serialPort.required = true
+    this.serialPort.title = 'Enter a Windows port from COM1 to COM65535.'
+    this.serialPort.oninput = () => {
+      this.serialPort.setCustomValidity(
+        Number(this.serialPort.value.slice(3)) > 65535 ? this.serialPort.title : '',
+      )
+    }
+    this.note.setAttribute('role', 'status')
+    this.strip.setAttribute('role', 'group')
+    this.strip.ariaLabel = 'Connection type'
     for (const t of Object.keys(transports) as Transport[]) {
       if (t === 'terminal') continue
       const [label, pic] = transports[t]
@@ -255,17 +354,20 @@ export class ConnectionFields {
         icon(SlidersHorizontal, 15),
         'Connection settings',
         span('spacer'),
+        this.activeOptions,
         icon(ChevronDown, 15),
       ),
       this.shared,
     )
     this.form.querySelector('.hero')!.after(this.strip)
+    this.shared.addEventListener('input', () => this.summarize())
     this.credentials.after(this.row, this.extra)
     this.withFiles.box.onchange = () => {
       this.draw()
       this.form.dispatchEvent(new Event('refreshLogin'))
     }
     this.host.onchange = () => this.parseAddress()
+    this.host.addEventListener('input', () => this.host.setCustomValidity(''))
     this.host.addEventListener('paste', () => setTimeout(() => this.parseAddress(), 0))
     this.bits.value = '8'
     this.choose('ssh')
@@ -274,26 +376,55 @@ export class ConnectionFields {
     if (this.last === 'local' || this.last === 'serial') return
     const str = this.host.value.trim()
     const m =
-      /^(?:(ssh|sftp|tcp|telnet|rdp):\/\/)?(?:([^@\s:/]+)@)?(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9._-]+)(?::([0-9]{1,5}))?(\/[^?#]*)?$/i.exec(
+      /^(?:(ssh|sftp|tcp|telnet|vnc|rdp):\/\/)?(?:([^@\s:/]+)@)?(\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]{1,5}))?(\/[^?#]*)?$/i.exec(
         str,
       )
-    if (!m) return
-    const mode = (m[1]?.toLowerCase() || this.last) as Transport
-    if ((m[2] && !secure(mode)) || (m[5] && m[5] !== '/' && mode !== 'sftp')) return
-    if (m[1] && mode !== this.last) this.choose(mode)
-    if (m[2] && this.user.value !== m[2]) {
-      this.user.value = m[2]
-      this.user.dispatchEvent(new Event('input', { bubbles: true }))
+    this.host.setCustomValidity('')
+    if (!m) {
+      // Bare IPv6 addresses do not carry a port.
+      if (/^[a-fA-F0-9:.]+$/.test(str) && URL.canParse('http://[' + str + ']/')) return
+      if (this.host.value)
+        this.host.setCustomValidity('Enter a hostname or IP address. For IPv6 with a port, use [::1]:22.')
+      return
     }
+    const mode = (m[1]?.toLowerCase() || this.last) as Transport
+    if (m[3].startsWith('-') || (m[3].startsWith('[') && !URL.canParse('http://' + m[3] + '/'))) {
+      this.host.setCustomValidity('Enter a valid hostname or IP address.')
+      return
+    }
+    if (m[2] && !secure(mode)) {
+      this.host.setCustomValidity('Only SSH and SFTP addresses can include a username.')
+      return
+    }
+    if (m[5] && m[5] !== '/' && mode !== 'sftp') {
+      this.host.setCustomValidity('Only SFTP addresses can include a directory.')
+      return
+    }
+    if (m[1] && mode !== this.last) this.choose(mode)
+    const userChanged = !!m[2] && this.user.value !== m[2]
+    const addressChanged = this.host.value !== m[3] || !!m[4]
+    if (userChanged) this.user.value = m[2]
     this.host.value = m[3].replace(/^\[(.*)\]$/, '$1')
     if (m[4]) this.port.value = m[4]
     if (m[5] && mode === 'sftp') {
       this.folder.value = m[5]
       this.extra.open = true
     }
+    if (userChanged) this.user.dispatchEvent(new Event('input', { bubbles: true }))
+    else if (addressChanged) this.form.dispatchEvent(new Event('refreshLogin'))
   }
   private async scan() {
-    const list = await call<string[]>('ports')
+    const id = ++this.scanId
+    this.note.textContent = 'Looking for COM ports…'
+    let list: string[]
+    try {
+      list = await call<string[]>('ports')
+    } catch {
+      if (id === this.scanId)
+        this.note.textContent = 'Could not list COM ports. Enter a port manually or refresh to retry.'
+      return
+    }
+    if (id !== this.scanId) return
     this.names.replaceChildren(...list.map((p) => new Option(p, p)))
     if (!this.serialPort.value && list.length === 1) this.serialPort.value = list[0]
     this.note.textContent = list.length
@@ -307,6 +438,7 @@ export class ConnectionFields {
       if (this.port.value === String(this.portFor(this.last)) || !this.port.value)
         this.port.value = String(this.portFor(t))
       this.secret.value = ''
+      if (!secure(t)) this.clearProxyCredentials()
       this.lineEnd.value = t === 'telnet' ? 'crlf' : 'cr'
       this.backspace.value = t === 'serial' ? 'bs' : 'del'
       this.echo.box.checked = false
@@ -316,10 +448,24 @@ export class ConnectionFields {
     this.last = t
     this.draw()
     this.form.dispatchEvent(new Event('refreshLogin'))
-    if (t === 'serial') this.scan().catch((e) => (this.note.textContent = e.message))
+    if (t === 'serial') void this.scan()
+    else this.scanId++
+  }
+  private summarize() {
+    const t = this.transport
+    const tags = []
+    if (secure(t)) {
+      if (this.proxyMode.value) tags.push(this.proxyMode.value === 'http' ? 'HTTP proxy' : 'SOCKS5')
+      if (this.jump.value.trim()) tags.push('Jump host')
+      if ([this.localForwards, this.remoteForwards, this.dynamicForwards].some(f => f.value.trim()))
+        tags.push('Forwarding')
+      if (t !== 'sftp' && this.startCommand.value.trim()) tags.push('Login command')
+    }
+    this.activeOptions.textContent = tags.join(' · ')
   }
   private draw() {
     const t = this.transport
+    this.summarize()
     const ssh = secure(t),
       serial = t === 'serial',
       local = t === 'local',
@@ -343,15 +489,16 @@ export class ConnectionFields {
       auth.dispatchEvent(new Event('change'))
     }
     this.host.required = this.port.required = address
+    this.host.setCustomValidity('')
     // SSH and terminal sessions may leave the username empty; Connect then asks for it in the tab.
     this.user.required = t === 'sftp'
-    this.port.disabled = !address
+    this.host.disabled = this.port.disabled = !address
     this.host.placeholder = ssh ? 'Hostname, IP or user@host:port' : 'Hostname or IP address'
-    this.host.title = 'Paste an SSH, SFTP, TCP, Telnet or RDP address. Review before connecting.'
+    this.host.title = 'Paste an SSH, SFTP, TCP, Telnet, VNC or RDP address. Review before connecting.'
     this.row.replaceChildren()
     this.shared.replaceChildren()
     this.row.hidden = ssh
-    this.extra.hidden = t === 'rdp'
+    this.extra.hidden = t === 'rdp' || t === 'vnc'
     const grid = (...children: HTMLElement[]) => div('optionGrid', ...children)
     if (serial) {
       const control = div(
@@ -377,6 +524,11 @@ export class ConnectionFields {
         labeled('Local shell', this.local),
         div('authInfo', icon(SquareTerminal), 'Opens on this PC under your Windows account.'),
       )
+    if (t === 'vnc')
+      this.row.append(
+        div('authInfo', icon(Monitor), 'Opens in this tab. Enter the VNC port (5900 for display 0, 5901 for display 1).'),
+        div('clearWarning', icon(TriangleAlert), 'VNC traffic may be unencrypted. Use a trusted network or an SSH tunnel.'),
+      )
     if (t === 'rdp')
       this.row.append(
         labeled('Display', this.desktop),
@@ -391,7 +543,11 @@ export class ConnectionFields {
         ),
       )
     if (ssh) {
+      const mode = labeled('Proxy', this.proxyMode)
+      mode.classList.add('proxyMode')
+      this.drawProxy()
       this.shared.append(
+        div('proxyRoute', grid(mode, labeled('Jump host', this.jump)), this.proxyFields),
         grid(
           labeled('Timeout (s)', this.timeout),
           labeled('Keepalive (s)', this.alive),
@@ -405,16 +561,15 @@ export class ConnectionFields {
       if (t !== 'sftp') this.shared.append(this.withFiles.node)
       if (fileMode(t)) this.shared.append(labeled('SFTP start directory', this.folder))
       this.shared.append(
-        labeled('Jump host', this.jump),
         grid(
           labeled('Local forwards (-L)', this.localForwards),
           labeled('Remote forwards (-R)', this.remoteForwards),
         ),
         grid(
           labeled('Dynamic forwards (-D)', this.dynamicForwards),
-          labeled('Run after login', this.startCommand),
+          ...(t === 'sftp' ? [] : [labeled('Run after login', this.startCommand)]),
         ),
-        span('muted', 'Forward rules: [bind:]port:host:hostport or [bind:]port for dynamic. Empty means off.'),
+        span('muted', 'Enter one rule per line. Use [bind:]port:host:hostport for local and remote forwards, or [bind:]port for dynamic forwards.'),
       )
       this.shared.append(this.compression.node, span('muted', 'Set keepalive to 0 to disable it.'))
     } else if (raw)
@@ -430,7 +585,7 @@ export class ConnectionFields {
         grid(labeled('Enter sends', this.lineEnd), labeled('Backspace', this.backspace)),
         this.echo.node,
       )
-    if (t !== 'sftp' && t !== 'rdp') this.shared.append(labeled('Terminal theme', this.palette))
+    if (t !== 'sftp' && t !== 'rdp' && t !== 'vnc') this.shared.append(labeled('Terminal theme', this.palette))
     this.hint.replaceChildren(
       icon(ssh ? ShieldCheck : Radio, 15),
       ssh
@@ -447,13 +602,22 @@ export class ConnectionFields {
   }
   resetButton() {
     this.connect.replaceChildren(
-      this.transport === 'local' ? 'Start shell' : this.transport === 'rdp' ? 'Open RDP' : 'Connect',
+      this.transport === 'local' ? 'Start shell' : this.transport === 'vnc' ? 'Open VNC' : this.transport === 'rdp' ? 'Open RDP' : 'Connect',
       icon(ArrowRight),
     )
   }
   restore(p: Profile) {
     const o = { ...defaults, ...p.options }
     this.group = o.group
+    this.clearProxyCredentials()
+    const proxy = o.proxy?.trim() || ''
+    const endpoint = proxy.slice(Math.max(proxy.indexOf('://') + 3, proxy.lastIndexOf('@') + 1))
+    const route = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(endpoint)
+    this.proxyMode.value = !proxy ? '' : /^http:\/\//i.test(proxy) ? 'http' : 'socks5'
+    this.proxyHost.value = /^(http|socks5):\/\//i.test(proxy) && route ? route[1] : ''
+    this.proxyPort.value = route?.[2] || (this.proxyMode.value === 'http' ? '8080' : '1080')
+    this.proxyAuth.box.checked = !!o.proxyAuth || proxy.includes('@')
+    if (proxy && (this.proxyAuth.box.checked || !this.proxyHost.value)) this.extra.open = true
     this.favorite = o.favorite
     this.timeout.value = String(o.timeout)
     this.alive.value = String(o.keepAlive)
@@ -478,7 +642,10 @@ export class ConnectionFields {
     this.remoteForwards.value = o.remoteForwards || ''
     this.dynamicForwards.value = o.dynamicForwards || ''
     this.startCommand.value = o.startCommand || ''
-    if (kind(p) === 'serial') this.serialPort.value = p.host.toUpperCase()
+    if (kind(p) === 'serial') {
+      this.serialPort.value = p.host.toUpperCase()
+      this.serialPort.setCustomValidity('')
+    }
     if (kind(p) === 'local' || kind(p) === 'serial') this.host.value = ''
     this.choose(kind(p), true)
   }
@@ -489,12 +656,13 @@ export class ConnectionFields {
   speedChanged(baud: number) {
     this.speed.f.value = String(baud)
   }
-  profile(base: Profile): Profile {
+  profile(base: Profile, connecting = false): Profile {
     const transport = this.transport
     const options: LinkOptions = {
-      timeout: Number(this.timeout.value) || defaults.timeout,
-      keepAlive: Number(this.alive.value),
-      missed: Number(this.missed.value) || defaults.missed,
+      // Detached settings still go through backend validation after switching protocols.
+      timeout: this.timeout.validity.valid ? Number(this.timeout.value) : defaults.timeout,
+      keepAlive: this.alive.validity.valid ? Number(this.alive.value) : defaults.keepAlive,
+      missed: this.missed.validity.valid ? Number(this.missed.value) : defaults.missed,
       compression: this.compression.box.checked,
       family: this.family.value,
       directory: fileMode(transport) ? this.folder.value.trim() : '',
@@ -502,7 +670,7 @@ export class ConnectionFields {
       lineEnd: this.lineEnd.value,
       localEcho: this.echo.box.checked,
       backspace: this.backspace.value,
-      baud: Number(this.speed.f.value) || defaults.baud,
+      baud: this.speed.f.validity.valid ? Number(this.speed.f.value) : defaults.baud,
       bits: Number(this.bits.value),
       parity: this.parity.value,
       stops: Number(this.stops.value),
@@ -510,6 +678,8 @@ export class ConnectionFields {
       shell: this.local.value,
       desktop: this.desktop.value,
       group: this.group,
+      proxy: this.proxyURI(connecting),
+      proxyAuth: secure(transport) && !!this.proxyMode.value && this.proxyAuth.box.checked,
       favorite: this.favorite,
       palette: this.palette.value,
       localForwards: secure(transport) ? this.localForwards.value.trim() : '',

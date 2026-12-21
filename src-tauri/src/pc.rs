@@ -298,6 +298,13 @@ fn state(n: u32) -> &'static str {
         _ => "Unknown",
     }
 }
+pub(crate) fn relay_owner(client: u16, listener: u16) -> Option<u32> {
+    socket_table(true, false).ok()?.into_iter().find(|r| {
+        r.port == client && r.remote == listener && r.local.is_loopback()
+            && r.peer.is_some_and(|a| a.is_loopback()) && r.state == 5
+    }).map(|r| r.pid)
+}
+
 fn socket_table(tcp: bool, ipv6: bool) -> Result<Vec<Endpoint>> {
     let family = if ipv6 { AF_INET6 } else { AF_INET } as u32;
     let mut size = 32768u32;

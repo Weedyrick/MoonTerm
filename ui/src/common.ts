@@ -2,8 +2,10 @@ import { createElement, X, Check, CircleAlert, type IconNode } from 'lucide'
 import { floatPanel, onTop, inToolWindow } from './panels'
 import { invoke } from '@tauri-apps/api/core'
 import { listen as listenTauri } from '@tauri-apps/api/event'
-export type Transport = 'ssh' | 'terminal' | 'sftp' | 'serial' | 'tcp' | 'telnet' | 'rdp' | 'local'
+export type Transport = 'ssh' | 'terminal' | 'sftp' | 'serial' | 'tcp' | 'telnet' | 'vnc' | 'rdp' | 'local'
 export type LinkOptions = {
+  proxy?: string
+  proxyAuth?: boolean
   timeout: number
   keepAlive: number
   missed: number
@@ -45,7 +47,7 @@ export type Profile = {
 export const additions = {
   startup: 'restore',
   defaultMode: 'ssh',
-  savedOpen: 'connect',
+  savedOpen: 'prompt',
   limitAgent: true,
   sidebarWidth: 260,
   startCollapsed: false,
@@ -109,7 +111,6 @@ export function setClipboardClear(seconds: number) {
 }
 const writers = new Map<string, Promise<unknown>>()
 export function post(op: string, payload: Props = {}) {
-  if (op === 'ack') return
   if (op === 'input') {
     const id = String(payload.session)
     const task = (writers.get(id) || Promise.resolve()).then(() => call(op, payload)).catch(fail)
@@ -368,6 +369,7 @@ export function item(label: string, pic: IconNode, fn: Action, danger = false) {
   return btn(label, pic, fn, 'plain' + (danger ? ' red' : ''), label)
 }
 let pendingCopy: Promise<void> | undefined
+let clipboardGeneration = 0
 export async function readClipboard() {
   // A paste requested during copy must see that write's success or failure.
   // Never paste the previously copied text if this write failed.
@@ -378,11 +380,14 @@ export function writeClipboard(text: string) {
   const send = () => call<void>('clipboard', { text })
   const request = pendingCopy ? pendingCopy.then(send, send) : send()
   pendingCopy = request
+  const generation = ++clipboardGeneration
   if (clipboardClearSeconds > 0 && text)
     window.setTimeout(async () => {
+      if (generation !== clipboardGeneration) return
       try {
         const current = await call<string>('paste')
-        if (current === text) await call('clipboard', { text: '' })
+        if (current === text && generation === clipboardGeneration)
+          await call('clipboard', { text: '' })
       } catch {
         /* the clipboard changed or is busy */
       }

@@ -1,6 +1,37 @@
-﻿# MoonTerm 1.9.2 user guide
+# MoonTerm 1.10.0 user guide
 
-Double-click **MoonTerm.exe** to open the Windows x64 client. The application runs from a single executable. It uses the Microsoft Edge WebView2 Runtime and the Windows OpenSSH Client tools for SSH and SFTP. Session data stays in your Windows profile.
+Extract the Windows x64 ZIP and open **MoonTerm.exe**. Keep the included **WebView2Loader.dll** beside it. MoonTerm uses the Microsoft Edge WebView2 Runtime and the Windows OpenSSH Client tools for SSH and SFTP. Session data stays in your Windows profile.
+
+## Create a local virtual machine
+
+1. Open **Virtual machines** in the left sidebar, or use **Ctrl+K** and search for **Virtual machines**.
+2. Choose **Create VM**, select Ubuntu, Windows, CachyOS, Other Linux or Other OS, and give the machine a name. Browse to a trusted x86-64 installation ISO on this PC. MoonTerm uses the original ISO read-only. The presets supply hardware defaults and do not download an OS.
+3. Adjust memory, cores and maximum disk capacity. UEFI is the default. Choose Legacy BIOS for older installers. Leave NAT enabled for outbound internet access or choose Offline. If hardware acceleration fails, edit the powered-off VM and choose Software.
+4. Choose **Create machine** then **Boot ISO**. In the guest window, install to the new virtual disk. The installer is first in the boot order for one boot. Use **Start from disk** for normal starts after installation.
+5. Shut down from inside the guest. The **Shut down** button sends a power button request. The guest can ignore it or ask for confirmation. After reopening MoonTerm, use the existing guest window to shut down a running machine.
+
+### Windows 11 guests
+
+Choose **Windows 11** for a dedicated TPM 2.0 emulator and UEFI Secure Boot with Microsoft certificates. The default is 4 cores, 8192 MiB and a 96 GiB expandable disk. Use a signed Windows 11 x64 ISO. Click inside the guest and press a key when the installer prompts you to boot from DVD. The separate **Windows** preset retains the native QEMU settings for older installations.
+
+For a new host, install QEMU for Windows under Program Files, then set up an Ubuntu 26.04 WSL2 distribution named Ubuntu with WSLg. Run **Setup-Windows11.ps1** once from PowerShell. It extracts Ubuntu packages from the configured APT indexes to %LOCALAPPDATA%\MoonTerm\Runtime\Win11. The script needs working package indexes, internet access and a Windows drive mounted under WSL. The local development PC already has these files. Auto acceleration selects KVM when the Ubuntu user can access /dev/kvm. Software emulation is much slower and may take time to display firmware. Leave room in the WSL memory limit for the guest and QEMU.
+
+The Windows 11 guest runs in a WSLg window. Security state is local to each VM in secure-vars.fd and the tpm subfolder. Back up the whole powered-off VM folder and keep the BitLocker recovery key separately. Do not discard or share TPM state. Switching an existing guest to a new firmware profile can prevent booting or trigger BitLocker recovery. Prefer a new VM. MoonTerm checks the TPM connection at launch. A complete Windows installation has not been validated.
+
+MoonTerm stores each VM under **%LOCALAPPDATA%\MoonTerm\Virtual Machines**. Its folder contains machine.json, disk.qcow2, a boot log and, for UEFI machines, firmware.fd. Disk files grow on demand. Check free space on the host before installing. To back up a VM, shut it down completely and copy its entire folder. VM disks are separate from connection backups and are not encrypted by the MoonTerm vault.
+
+The local installation uses QEMU for Windows in **%LOCALAPPDATA%\MoonTerm\Runtime\QEMU**. A separate installation under **%ProgramFiles%\qemu** is also detected. QEMU and its firmware files are required in addition to MoonTerm.exe.
+
+## Connect through a proxy
+
+1. Choose **SSH** or **SFTP** and enter the destination server and its SSH port as usual.
+2. Expand **Connection settings**. Under **Proxy**, choose **SOCKS5** or **HTTP CONNECT**. Enter the proxy hostname or IP address separately from the proxy port. The defaults are 1080 and 8080 respectively.
+3. If needed, check **Use proxy authentication**. Enter the proxy username and password separately from your server login. Use a trusted network because these proxy protocols send credentials without transport encryption.
+4. Choose **Connect** and verify the destination host fingerprint. **Connection details** shows the proxy address. If the proxy fails, MoonTerm stops. Choose **Direct** to turn off proxy routing.
+
+The proxy resolves destination hostnames. The terminal, file channel, command blocks and connection diagnostics use the same route. For a terminal alone, turn off **Open SFTP with the terminal**. Saved sessions and layouts keep the proxy address and authentication preference. Reenter proxy credentials when reopening a session.
+
+Use either a proxy or a jump host for each session. Proxy sessions ignore external OpenSSH configuration files so the connection cannot be redirected. Enter the actual destination and select any required key in MoonTerm.
 
 ## Port forwarding, jump hosts and run after login
 
@@ -15,7 +46,7 @@ Open **Connection settings** on an SSH session to find the tunnel and jump optio
 
 ## Vault, auto-lock and encrypted backup
 
-Open **Vault and backup** in the sidebar.
+Open **Vault** in the sidebar.
 
 - **Lock vault** clears the in-memory key. While the vault is locked, saved logins cannot be used or changed and the Security log cannot be read.
 - **Unlock** asks for the passphrase. **Set or change passphrase** protects the per-user RSA vault key with PBKDF2-HMAC-SHA256 (210,000 rounds) and AES-256-GCM in addition to Windows DPAPI. Use at least 8 characters. **Remove passphrase** returns to DPAPI protection only.
@@ -25,7 +56,7 @@ Open **Vault and backup** in the sidebar.
 
 ## Broadcast, clipboard and saved-password typing
 
-- The **Broadcast** button in the top toolbar sends typing from the focused terminal to every other tiled tab (the tabs shown together in a layout). It is useful for running the same command on several servers; turn it off before typing anything sensitive.
+- With at least two connected terminals visible, click the radio icon in the toolbar to broadcast typing to the other visible terminals. Paused terminals and file editors are excluded. Broadcasting stops when the participating sessions change. Turn it off before entering any sensitive text.
 - **Clipboard auto-clear** removes copied text from the Windows clipboard after the configured number of seconds (Settings, default 30) if it has not been replaced.
 - **Terminal actions → Type saved password** sends the saved password for the focused session to the terminal and presses Enter, for `sudo` or login prompts. MoonTerm asks for confirmation first and records the action in the security log.
 
@@ -45,7 +76,7 @@ Use the arrows beside the remote path to move back and forward through up to 50 
 ## Workspace improvements in 1.9.1
 
 - Open **Themes** and choose **Copper Dusk** for a dark background with amber highlights.
-- In **Saved**, combine terms such as `prod alex 22` to match the group, account and port together. Click the star in the search box to limit results to pinned sessions. Click it again to clear that filter. **Open tabs** also matches status words such as `draft` or `minimized`.
+- In **Saved**, combine terms such as `prod alex 22` to match the group, account and port together. Click the star in the search box to limit results to pinned sessions. Click it again to clear that filter. Use **↑** and **↓** in the search box to highlight a result, then **Enter** to open it. **Open tabs** also matches status words such as `draft` or `minimized`.
 - In split and tiled layouts, press **Ctrl+Shift+Page Down** or **Ctrl+Shift+Page Up** to cycle through visible panes in tab order.
 - In **Files**, combine the name filter with the entry type menu. Press **Esc** in the name field to reset both filters. If the file channel drops while SSH stays open, **Retry SFTP** restores the filters, sorting and hidden-file setting when the same folder reopens. With no entry selected, the footer totals the visible regular files without counting folder contents.
 - Network charts show separate receive and transmit peaks for the displayed samples. Hover over the live Linux rate in the status bar to check CPU, memory and root disk usage.
@@ -61,7 +92,7 @@ Use the arrows beside the remote path to move back and forward through up to 50 
 | Compare connected Linux servers and inspect traffic | **F8** · Connections |
 | Copy terminal text | Select text and press **Ctrl+C**. The toolbar Copy button copies the visible screen if nothing is selected. |
 | Get help typing a Linux command | At an SSH shell prompt type **ls**, use **Ctrl+Space** for more options, then **→** to insert |
-| Set up one-click root sign-in | **Saved → … → Set up root login** on the session |
+| Set up one-click sign-in | **Saved → … → Show sign-in → Automatic login** |
 | Start a saved SSH session | Click its name in **Saved** or find it with **Ctrl+K** |
 | Show a login prompt before connecting | **Settings → Connections → Opening a saved SSH or SFTP session → Ask every time** |
 | Bring over saved sessions from another client | **Ctrl+Shift+U** · Import profiles |
@@ -129,7 +160,7 @@ The [Crowbot API](https://crowbot.sh/docs/api) integration uses the public model
 
 ## Import saved profiles
 
-Choose **Import sessions** in the empty library, click the folder next to **New session**, choose **Import profiles** in the sidebar or press **Ctrl+Shift+U**. They all open the same picker.
+Choose **Import profiles** in the sidebar or press **Ctrl+Shift+U**.
 
 1. Click the client you use, or **Scan all apps**. **Found on PC** means a source is available in a standard location for your Windows account. The initial check does not read the saved sessions. Click an app with results to deselect its sessions. Click again to select its ready sessions. Your edits stay in the preview.
 2. If a portable copy is missing, choose **Scan folder or drive**. Pick MobaXterm, PuTTY, KiTTY or all three. Select a local drive, browse to a folder or paste a path. Choose **Start scan** to include subfolders. **Stop scan** discards the unfinished search and keeps the previous preview. Use **Browse** on the main panel to open one specific export.
@@ -158,7 +189,7 @@ Choose the narrowest folder you can. Local searches skip links, offline files, n
 2. Select sessions individually, or filter by name, address or group and choose **Select visible**. **Missing username** narrows the list to sessions that still need one. MoonTerm fills only empty usernames unless **Replace existing usernames** is checked. An individual edit starts with that option selected.
 3. Choose **Password** under **Sign-in method** if you normally type a password. Check the selection count and any warnings, then choose **Update logins**. Existing tabs stay as they are. Open the updated session from the sidebar.
 4. Enter the password in the connection form. **Remember on this PC** is optional. With that option on, **Save session** saves it offline. **Connect** waits for successful SFTP sign-in on combined and file-only sessions. In terminal-only mode, it saves after host-key approval and before starting OpenSSH. Verify the first fingerprint independently. A lock beside the session indicates a saved password. A login error can mean a previously entered password needs correction.
-5. Click the session to use its saved password. For a different login choose **Session actions → Show sign-in**. Type a different password to use it once, or select **Update saved password** to keep the replacement. **Forget password** removes the stored copy and clears automatic password saving on that profile. These actions only affect MoonTerm. They do not change a server password or close existing connections.
+5. Open the session and choose **Password** to use its saved password. For a different login choose **Session actions → Show sign-in**. Type a different password to use it once, or select **Update saved password** to keep the replacement. **Forget password** removes the stored copy and clears automatic password saving on that profile. These actions only affect MoonTerm. They do not change a server password or close existing connections.
 
 For a single session that uses SSH agent mode, choose **Session actions → Show sign-in → Use password**. PuTTY and KiTTY sessions that explicitly use the local account can pick up your current Windows username during import. Other blank usernames remain blank. A login stored only in another application's protected vault needs to be entered in MoonTerm. Key passphrases remain temporary.
 
@@ -186,21 +217,19 @@ The **Defaults** button below the connection form opens global connection settin
 
 **Saved** shows profiles on this PC. **Open tabs** includes drafts, running sessions and disconnected terminals. Search either list and press Enter to open the first match. Click a group name to fold or expand it. The session menu can pin, unpin, duplicate, rename or copy a destination. A small dot next to a saved profile marks a running tab for that profile.
 
-### Automatic root login
+### Automatic login
 
-Use this option only for a server and account where you already have permission to sign in as root. MoonTerm leaves the server account and SSH configuration unchanged.
-
-1. In **Saved**, open the session's **…** menu and choose **Set up root login**. On a connection form you can also click **Root** beside Username. Existing non-root accounts are kept separate. A session with a missing username can be completed in place.
-2. Choose **Password**, **Private key** or **SSH agent**. Enter a password only in the app. A key that needs a typed passphrase and **OpenSSH prompt** require manual input.
-3. Select **Automatic root login** and click **Connect**. Verify the host fingerprint on first use. For combined SSH and SFTP, MoonTerm saves the login after SFTP signs in. Terminal-only mode saves after host approval, before OpenSSH starts. **Save session** is an explicit offline save.
-4. Next time, click the saved session. An **Auto** label identifies a ready, explicitly enabled profile. The option overrides the general opening preference for that session. Starting MoonTerm and restoring layouts stay disconnected.
-5. To stop automatic sign-in, use **… → Ask before root login**. This keeps the saved password and leaves open terminals alone.
+1. Open **Saved → … → Show sign-in** and enter the account you want in **Username**. Use **Save session** to keep a username change for next time.
+2. **SSH agent** is the default. Choose **Private key**, **Password** or **OpenSSH prompt** explicitly for a different method. Switching usernames clears typed passwords and automatic sign-in consent.
+3. Select **Automatic login** to use this account and method when you click the saved session. Interactive prompts and keys requiring a typed passphrase need manual input. Verify the host fingerprint on first use.
+4. Combined SSH and SFTP saves after SFTP signs in. Terminal-only mode saves after host approval, before OpenSSH starts. **Save session** saves offline.
+5. To stop automatic sign-in, use **… → Ask before login**. This keeps the saved password and leaves open terminals alone.
 
 A refused automatic sign-in can mark the profile **Review**. A terminal-only connection also pauses if OpenSSH exits with status 255 in its first 30 seconds. This can indicate a network problem. Check the address, account and sign-in method. To enable automatic sign-in again, reopen the profile and check **Automatic root login**. When replacing a stored password, select **Update saved password**. Editing the account, host or port clears a password still being typed.
 
 ### Sign in inside the terminal (host and port only)
 
-An SSH session can be saved with only a host and port. Select it and click **Connect** with the username field empty: MoonTerm opens the tab and prompts `login as:` and `<user>@<host>'s password:` inside the terminal. The username is echoed; the password is not. Press Ctrl+C to cancel. Type or paste the password with Ctrl+V, Ctrl+Shift+V, Shift+Insert or right-click. After a successful sign-in MoonTerm offers **Save login**; choose **Not now** to keep it unsaved. A saved login is bound to that host, port, username and server key, and signs in on the next click.
+An SSH session can be saved with only a host and port. Select **Password** and click **Connect** with the username field empty. MoonTerm opens the tab and prompts `login as:` and `<user>@<host>'s password:` inside the terminal. The username is echoed; the password is not. Press Ctrl+C to cancel. Type or paste the password with Ctrl+V, Ctrl+Shift+V, Shift+Insert or right-click. After a successful sign-in MoonTerm offers **Save login**; choose **Not now** to keep it unsaved. A saved login is bound to that host, port, username and server key, and is available when you choose **Password**.
 
 ### Saved login encryption
 
@@ -236,7 +265,7 @@ Archives | sftp://ops@files.example.org/archive
 Office PC | rdp://desktop.example.org
 ```
 
-The preview flags invalid entries and duplicate names. Review the list and save the profiles together. A validation failure leaves the saved list unchanged. The importer accepts addresses for SSH, SFTP, TCP, Telnet and RDP. Do not include passwords or key material. SSH and SFTP profiles start with agent or default key authentication. Use **Logins** or **Session actions → Edit connection** to make changes. Saving or importing profiles never starts a connection.
+The preview flags invalid entries and duplicate names. Review the list and save the profiles together. A validation failure leaves the saved list unchanged. The importer accepts addresses for SSH, SFTP, TCP, Telnet, VNC and RDP. Do not include passwords or key material. SSH and SFTP profiles start with agent or default key authentication. Use **Logins** or **Session actions → Edit connection** to make changes. Saving or importing profiles never starts a connection.
 
 The Host field also accepts an address with a protocol. For instance **sftp://ops@[::1]:2222/logs** fills in the SFTP method, user, IPv6 host, port and starting folder. Review the fields and choose Connect. If the requested folder is unavailable, MoonTerm tries the server home folder and reports the change.
 
@@ -312,7 +341,10 @@ Monitoring reads fixed files under **/proc** and requests filesystem statistics 
 | Telnet | Open a text terminal with basic option negotiation, terminal type and window resizing. |
 | TCP | Open a raw TCP text terminal to a single host and port. |
 | Local | Start Windows PowerShell, Command Prompt or the default WSL distribution if installed. |
+| VNC | Control a VNC desktop in a MoonTerm tab. Use **Fit**, **View only** or **Ctrl+Alt+Del** on its toolbar. |
 | RDP | Launch Windows Remote Desktop in a separate window, full screen or across monitors. Windows handles sign-in and owns that window. RDP is outside MoonTerm’s live session list. |
+
+Choose **New session → VNC** and enter the server address and TCP port, or paste `vnc://desktop.example.org:5901`. The default port is 5900. Choose **Open VNC**. If requested, enter credentials in the tab. Saved profiles retain the address and port. VNC credentials are temporary. Use a trusted network or a separately configured SSH tunnel because VNC traffic may be unencrypted. MoonTerm uses [noVNC 1.7.0](https://github.com/novnc/noVNC/tree/v1.7.0) over a direct TCP connection. Servers requiring unsupported security modes or interactive certificate verification will disconnect.
 
 Serial, Telnet and TCP settings include CR, LF or CR+LF for Enter, DEL or BS for Backspace, and optional local echo. Telnet and raw TCP are unencrypted. Avoid sending sensitive data. Opening a serial port can reset some devices. **Baud** changes the speed of the open port and reads the applied speed back from the driver. Saved profiles are unchanged by a live speed adjustment.
 
@@ -331,6 +363,12 @@ A regular session opens separate SSH and SFTP connections. A server can count tw
 If a connection fails before fingerprint verification, check the exact host and port from the working session and choose **Automatic** under **Connection settings → Address family**. A refused connection, an address lookup failure or a key exchange failure all happen before login. Re-entering a password cannot fix those errors. If the fingerprint changes, stop and confirm the change with the server administrator. Forgetting a MoonTerm host key also removes stored passwords for that endpoint and turns off automatic password saving on those profiles.
 
 ## Files and permissions
+
+Select **All** for all item types and use the eye to include names starting with a dot. The server still decides which paths your account can open.
+
+If opening a file or folder shows **Access denied**, check the path, owner and mode. When owner permissions are missing, **Apply and retry** asks the SFTP server to add owner read for a file or owner read and traversal for a folder. The change applies to one item. It does not grant access to a different account or change the contents of a folder. MoonTerm verifies the new mode before trying again.
+
+If the server refuses, **Copy access request** puts the account and path on your clipboard for you to share with the administrator. Nothing is sent automatically. For other changes use the item's **Permissions** editor.
 
 The left **Files** pane is the server. The bookmark icon stores folders per host, port and username in the protected workspace. It also shows the 12 most recently visited folders in this session. The sort button orders by name, size or last modification. Select the same option again to reverse the sort. Double-click a directory to browse, or a regular file to view. Select a file and choose the pencil to edit. Right-click or open the row menu for properties, permissions, download, rename, path copy and deletion. There is no recursive deletion.
 
@@ -402,6 +440,20 @@ To include more names in a combined SSH and SFTP tab, select **Terminal actions 
 Drag tabs to reorder them. Right-click a tab to rename it, duplicate it or change its layout. The split menu offers side-by-side, stacked and tiled layouts. The identity strip above each pane shows the destination and live rates. Double-click a tab or use the expand icon to focus a pane and restore the arrangement. Drag a divider to adjust the proportions between 20% and 80%. A focused divider accepts arrow keys in 2% steps, or 10% with Shift. Home, Enter or a double-click centers a divider. **Balance panes** centers both. Save a named layout to keep the proportions. Under Settings, choose whether to restore the last saved layout or start fresh. Connections always start disconnected. Snippets support an optional exact host and literal {{variables}}. Check quoting before running. The palette opens expanded snippets for review.
 
 ## Data and signing
+
+This Windows installation uses **%LOCALAPPDATA%\MoonTerm**. The desktop shortcut opens MoonTerm.exe there. Keep WebView2Loader.dll next to the EXE. Replace the EXE at this same location when updating.
+
+| Folder or file | Purpose |
+| --- | --- |
+| workspace.sqlite3 | Encrypted workspace, settings, session data and vault records |
+| Temp | Process temporary files, SSH host pins, incoming transfer staging and scan files |
+| WebView | WebView2 profile, browser caches and local storage |
+| Downloads | Initial local folder for file transfers |
+| Exports | Default location for manual backup and log exports |
+| ai and clamav | Optional model files and local scanner definitions |
+| Archive and Development | Previous versions, installation backups and build tools for this PC |
+
+The eye and file filters do not change access rights. Windows manages DPAPI keys outside the app. OpenSSH still reads the user's existing configuration and identities. User-selected destinations, remote files and remote temporary siblings used for safe SFTP replacement remain at their intended locations. Temporary files and exports may contain unencrypted content. Keep the folder private.
 
 MoonTerm stores its sessions, settings, host pins, snippets, local notebook, remembered SSH passwords, remembered Crowbot keys, window geometry and layouts as DPAPI-protected values in SQLite at %LOCALAPPDATA%\MoonTerm\workspace.sqlite3. Protection is scoped to the current Windows user. Copying the EXE to another machine does not carry these records with it. A saved SSH password is matched to a profile ID, username, address, port and approved host fingerprint. An offline save binds to the verified fingerprint on first use if no pin exists. Duplicating a session with a new ID leaves the stored password behind. Editing the login, removing the session or forgetting its host pin removes the stored password. Active SSH sessions can still reuse their in-memory encrypted value until closed. Windows user protection does not isolate data from other software running as that account. A temporary OpenSSH pin file contains the public host key with a salted OpenSSH host hash so that password prompts can show the real hostname. OpenSSH receives secrets through an askpass helper using a DPAPI-encrypted value during an active session. User files and the WebView2 runtime profile are separate from the encrypted database. This build has no cloud sync, session recording or telemetry service. Hosted chat is optional and initiated from F6.
 

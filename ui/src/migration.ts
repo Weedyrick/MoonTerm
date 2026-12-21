@@ -122,6 +122,7 @@ const protocols = {
   serial: 'Serial',
   tcp: 'TCP',
   telnet: 'Telnet',
+  vnc: 'VNC',
   rdp: 'RDP',
   local: 'Local',
 }

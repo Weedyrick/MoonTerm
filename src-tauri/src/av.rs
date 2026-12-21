@@ -262,7 +262,7 @@ pub async fn setup(task: &str, confirmed: bool) -> Result<Value> {
         }
         ensure!(task == "update", "Unknown ClamAV action.");
         let (folder, _) = db()?;
-        update_signatures(&folder, &store::root()?, &stop).await
+        update_signatures(&folder, &store::folder("Temp")?, &stop).await
     }
 }
 #[cfg(not(feature = "fixture"))]
@@ -463,7 +463,7 @@ pub async fn inspect(
             return Ok(json!({"state":"hash","sha256":sha,"size":size}));
         }
         stage(app, id, "Reading over SFTP");
-        let tmp = store::root()?.join(format!("scan-{}.part", Uuid::new_v4()));
+        let tmp = store::folder("Temp")?.join(format!("scan-{}.part", Uuid::new_v4()));
         let mut out = fs::OpenOptions::new()
             .create_new(true)
             .write(true)

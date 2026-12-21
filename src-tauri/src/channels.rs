@@ -90,6 +90,7 @@ enum Output {
 pub struct Channel {
     output: Mutex<Output>,
     telnet: Option<Mutex<Telnet>>,
+    vnc: bool,
     closed: AtomicBool,
 }
 pub struct Pending {
@@ -118,12 +119,14 @@ impl Pending {
         reader: Box<dyn Read + Send>,
         child: Option<Box<dyn Child + Send + Sync>>,
         telnet: Option<Telnet>,
+        vnc: bool,
     ) -> Self {
         Self {
             timed: matches!(output, Output::Serial(_))
                 || cfg!(feature = "fixture") && child.is_none(),
             link: Arc::new(Channel {
                 output: Mutex::new(output),
+                vnc,
                 closed: AtomicBool::new(false),
                 telnet: telnet.map(Mutex::new),
             }),
@@ -147,6 +150,7 @@ impl Pending {
                         Box::new(LoopReader(rx)),
                         None,
                         None,
+                        false,
                     ));
                 }
                 #[cfg(not(feature = "fixture"))]
@@ -163,10 +167,11 @@ impl Pending {
                         Box::new(reader),
                         None,
                         None,
+                        false,
                     ))
                 }
             }
-            "tcp" | "telnet" => {
+            "tcp" | "telnet" | "vnc" => {
                 let addresses = (p.host.as_str(), p.port).to_socket_addrs()?;
                 let until = Instant::now() + Duration::from_secs(o.timeout as u64);
                 let mut reason = "No address matches this IP family.".to_owned();
@@ -196,6 +201,7 @@ impl Pending {
                                 Box::new(reader),
                                 None,
                                 negotiation,
+                                p.transport == "vnc",
                             ));
                         }
                         Err(e) => reason = e.to_string(),
@@ -236,7 +242,7 @@ impl Pending {
                     master: pair.master,
                     killer: child.clone_killer(),
                 };
-                Ok(Self::new(output, read, Some(child), None))
+                Ok(Self::new(output, read, Some(child), None, false))
             }
             _ => bail!("Unknown connection mode."),
         }
@@ -268,8 +274,9 @@ impl Pending {
             });
         }
         let weak = Arc::downgrade(&link);
+        let vnc = link.vnc;
         thread::spawn(move || {
-            let mut b = [0u8; 16384];
+            let mut b = vec![0u8; if vnc { 65536 } else { 16384 }];
             loop {
                 if !weak
                     .upgrade()
@@ -342,7 +349,12 @@ impl Channel {
     }
     pub fn rpc(&self, op: &str, m: &Value) -> Result<Value> {
         match op {
-            "input" => {
+            "vncInput" if self.vnc => {
+                let encoded = s(m, "bytes");
+                anyhow::ensure!(encoded.len() <= 1048576, "VNC message too large");
+                self.send(&STANDARD.decode(encoded)?)?
+            }
+            "input" if !self.vnc => {
                 let text = s(m, "text").as_bytes();
                 if self.telnet.is_some() {
                     self.send(&Telnet::encode(text))?

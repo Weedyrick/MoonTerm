@@ -32,6 +32,7 @@ export class ConnectionLog {
     fingerprint: string,
     repair: () => Promise<void>,
     reconnect: () => unknown,
+    networkProfile: () => Profile,
   ) {
     if (document.querySelector('.linkSheet')) return
     const kindOf = kind(p),
@@ -52,6 +53,7 @@ export class ConnectionLog {
     )
     const tools = div('linkActions')
     const info = div('linkInfo', line('Protocol', transports[kindOf][3]))
+    if (p.options?.proxy) info.append(line('Proxy', p.options.proxy))
     const opts = p.options!
     if (secure(kindOf))
       info.append(
@@ -68,7 +70,7 @@ export class ConnectionLog {
           'Keepalive',
           opts.keepAlive ? opts.keepAlive + ' s · ' + opts.missed + ' missed replies' : 'Off',
         ),
-        line('Address family', opts.family.toUpperCase()),
+        line('Address family', opts.proxy ? 'Selected by proxy' : opts.family.toUpperCase()),
         line('Compression', opts.compression ? 'Requested' : 'Off'),
       )
     if (kindOf === 'serial')
@@ -175,7 +177,7 @@ export class ConnectionLog {
               cipherTx: string
               macTx: string
               pq: boolean
-            }>('cryptoInfo', { profile: p })
+            }>('cryptoInfo', { profile: networkProfile() })
             crypto.textContent =
               info.kex +
               (info.pq ? ' (post-quantum)' : ' (classical)') +

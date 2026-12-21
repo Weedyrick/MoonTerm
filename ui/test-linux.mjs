@@ -5,7 +5,7 @@ import { build } from 'esbuild'
 const result = await build({
   stdin: {
     contents:
-      "export { choices, validName, commandNames } from './src/linux'; export { promptPrefix } from './src/suggestions'; export { writeClipboard,readClipboard } from './src/common'",
+      "export { TerminalFrames } from './src/terminalFrames'; export { choices, validName, commandNames } from './src/linux'; export { promptPrefix } from './src/suggestions'; export { writeClipboard,readClipboard,setClipboardClear } from './src/common'",
     resolveDir: process.cwd(),
   },
   platform: 'node',
@@ -13,7 +13,7 @@ const result = await build({
   bundle: true,
   write: false,
 })
-const { choices, validName, commandNames, promptPrefix, writeClipboard, readClipboard } = await import(
+const { TerminalFrames, choices, validName, commandNames, promptPrefix, writeClipboard, readClipboard, setClipboardClear } = await import(
   'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64')
 )
 
@@ -135,3 +135,55 @@ assert.deepEqual(calls, ['clipboard', 'clipboard', 'clipboard', 'paste'])
 console.log(
   'Verified that a failed copy blocks its queued paste and later clipboard operations recover.',
 )
+
+// A delayed clipboard auto-clear must not erase a newer copy of the same text.
+const timers = []
+globalThis.window.setTimeout = (fn) => {
+  timers.push(fn)
+  return timers.length
+}
+setClipboardClear(30)
+await writeClipboard('repeat')
+await writeClipboard('repeat')
+assert.equal(timers.length, 2)
+await timers[0]()
+assert.equal(await readClipboard(), 'repeat')
+await timers[1]()
+assert.equal(await readClipboard(), '')
+console.log('Verified that an older clipboard auto-clear timer does not erase a newer copy.')
+
+// Replay the ConPTY pattern where a read ends with the next screen erase.
+{
+  const writes = []
+  const frames = new TerminalFrames(s => writes.push(s))
+  const clear = '\x1b[2J'
+  const top = '\x1b[?25l\x1b[H\x1b[?25h'
+  const frame = 'Device lo\r\nIncoming:\r\nOutgoing:\r\nTtl: 123 kByte'
+  frames.push('shell> ')
+  assert.deepEqual(writes, ['shell> '])
+  for (let split = 0; split <= clear.length; split++) {
+    writes.length = 0
+    frames.push(clear + frame + top + clear.slice(0, split))
+    frames.push(clear.slice(split))
+    frames.push(frame.slice(0, 10))
+    frames.push(frame.slice(10))
+    assert.deepEqual(writes, [clear + frame + top])
+    frames.flush()
+    assert.deepEqual(writes, [clear + frame + top, clear + frame])
+  }
+  writes.length = 0
+  const raw = clear + clear + frame + '\xc3\xa9' + top + clear + frame + '\x1b[?1049l'
+  for (const byte of raw) frames.push(byte)
+  frames.flush()
+  assert.equal(writes.join(''), raw)
+  assert.equal(writes.length, 2)
+  writes.length = 0
+  frames.push(clear)
+  await new Promise(resolve => setTimeout(resolve, 125))
+  assert.deepEqual(writes, [clear])
+  frames.push(clear + frame)
+  frames.cancel()
+  await new Promise(resolve => setTimeout(resolve, 110))
+  assert.deepEqual(writes, [clear])
+  console.log('Verified split screen refreshes, binary output, intentional clears and teardown.')
+}

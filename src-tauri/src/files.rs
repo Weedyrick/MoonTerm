@@ -59,7 +59,7 @@ pub async fn list_local(m: &Value) -> Result<Value> {
         }
         #[cfg(not(feature = "fixture"))]
         {
-            path = std::env::var("USERPROFILE")?;
+            path = crate::store::folder("Downloads")?.to_string_lossy().into_owned();
         }
     }
     let folder = local(&path)?;
@@ -304,7 +304,15 @@ pub async fn action(link: &Link, op: &str, m: &Value) -> Result<Value> {
             c.rename(p, next).await?
         }
         "chmod" => {
-            let old = mode(&inspect(c, p, true).await?);
+            let current = inspect(c, p, true).await?;
+            let old = mode(&current);
+            ensure!(
+                current.permissions.is_some()
+                    && s(m, "type") == if current.is_dir() { "dir" } else { "file" }
+                    && m["uid"] == json!(current.uid)
+                    && m["gid"] == json!(current.gid),
+                "Item changed or permissions unavailable. Refresh the folder first."
+            );
             let next = s(m, "mode");
             ensure!(
                 s(m, "previous") == old
@@ -440,8 +448,41 @@ pub async fn transfer(
         result?;
     } else {
         let actual = remote.rsplit('/').next().unwrap_or_default();
+        let reserved = matches!(
+            name.split('.')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(' ')
+                .to_ascii_uppercase()
+                .as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        );
         ensure!(
-            actual == name && !name.contains(['\\', ':']) && !name.ends_with(['.', ' ']),
+            actual == name
+                && !name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+                && !name.ends_with(['.', ' '])
+                && !reserved,
             "Unsafe Windows filename. Rename it before downloading."
         );
         ensure!(
@@ -461,7 +502,7 @@ pub async fn transfer(
             link,
         };
         let input = c.open(remote).await?;
-        let tmp = file.with_file_name(format!(".moonterm-{}.part", Uuid::new_v4()));
+        let tmp = crate::store::folder("Temp")?.join(format!("download-{}.part", Uuid::new_v4()));
         let mut out = fs::OpenOptions::new()
             .create_new(true)
             .write(true)

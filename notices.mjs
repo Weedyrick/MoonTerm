@@ -28,6 +28,11 @@ for(const [key,pkg] of Object.entries(npm.packages)){
   if(!key||pkg.dev)continue
   const dir=path.resolve('ui',key)
   const {name}=JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8'))
+  if (name === '@novnc/novnc') {
+    include(name,pkg.version,pkg.license,'https://github.com/novnc/noVNC/tree/v'+pkg.version,path.join(dir,'docs'),'../LICENSE.txt')
+    include('noVNC bundled pako',pkg.version,'MIT','https://github.com/nodeca/pako',path.join(dir,'vendor/pako'))
+    continue
+  }
   include(name,pkg.version,pkg.license,'https://www.npmjs.com/package/'+name,dir)
 }
 const version = metadata.packages.find(pkg => pkg.name === 'moonterm').version

@@ -1,3 +1,5 @@
+import { TerminalFrames } from './terminalFrames'
+import { VncView } from './vnc'
 import { checkTerminal } from './terminalCheck'
 import { LinuxHints } from './suggestions'
 import { Lightbulb, ListChecks } from 'lucide'
@@ -19,7 +21,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { EditorView, basicSetup } from 'codemirror'
-import { EditorState, Compartment } from '@codemirror/state'
+import { EditorState, Compartment, type Text } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import { StreamLanguage, indentUnit } from '@codemirror/language'
 import { fontStack } from './preferences'
@@ -160,6 +162,9 @@ class DocumentTab {
   private wrapped = false
   private readOnly = true
   private saving = false
+  private savedDoc?: Text
+  private saveButton?: HTMLButtonElement
+  private pending?: 'save' | 'discard'
   private marker = span('changed', '')
   dirty = false
   constructor(
@@ -169,11 +174,9 @@ class DocumentTab {
     edit: boolean,
   ) {
     const label = btn(path, FileText, () => remote.select(this), 'tabLabel', basename(path))
-    this.tab.append(
-      label,
-      this.marker,
-      btn('Close file', X, () => remote.closeDoc(this)),
-    )
+    const close = btn('Close file', X, () => remote.closeDoc(this))
+    close.ariaLabel = 'Close ' + basename(path)
+    this.tab.append(label, this.marker, close)
     this.node.append(this.tools, this.body)
     if (file.type === 'image') {
       const img = el('img')
@@ -189,24 +192,29 @@ class DocumentTab {
         doc: file.content,
         extensions: [
           basicSetup,
-          this.syntax.of(resolveTheme(remote.config.theme).light ? [] : oneDark),
+          this.syntax.of(remote.editorLight ? [] : oneDark),
           this.layout.of(this.tabSettings(remote.config)),
           file.type === 'text' ? language(path) : [],
           this.access.of(this.readMode()),
           this.wrap.of(this.wrapped ? EditorView.lineWrapping : []),
-          EditorView.contentAttributes.of({ spellcheck: 'false' }),
+          EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': path }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged && !this.dirty) {
-              this.dirty = true
-              this.marker.textContent = '●'
-            }
+            if (update.docChanged) this.updateDirty(update.state.doc)
             if (update.docChanged || update.selectionSet) this.position()
           }),
         ],
       })
+      this.savedDoc = this.editor.state.doc
     }
     this.draw()
     if (edit) this.startEdit()
+  }
+  private updateDirty(doc: Text) {
+    this.dirty = !this.savedDoc?.eq(doc)
+    this.marker.textContent = this.dirty ? '●' : ''
+    this.marker.title = this.dirty ? 'Unsaved changes' : ''
+    if (this.saveButton)
+      this.saveButton.disabled = !this.dirty || !!this.pending || !this.remote.files
   }
   private readMode() {
     return [EditorState.readOnly.of(this.readOnly), EditorView.editable.of(!this.readOnly)]
@@ -261,8 +269,10 @@ class DocumentTab {
           effects: this.wrap.reconfigure(this.wrapped ? EditorView.lineWrapping : []),
         })
         wrap.classList.toggle('active', this.wrapped)
+        wrap.ariaPressed = String(this.wrapped)
       })
       wrap.classList.toggle('active', this.wrapped)
+      wrap.ariaPressed = String(this.wrapped)
       this.tools.append(wrap)
     }
     const download = btn('Download server copy', ArrowDownToLine, () =>
@@ -280,12 +290,34 @@ class DocumentTab {
             'primary small',
             this.saving ? 'Saving…' : 'Save',
           )
-      action.disabled = this.saving || !this.remote.files
+      if (!this.readOnly) this.saveButton = action
+      action.disabled = !!this.pending || !this.remote.files || (!this.readOnly && !this.dirty)
       this.tools.append(action)
     }
   }
+  async canClose() {
+    if (this.pending) {
+      toast(this.saving ? 'Wait for the file to finish saving.' : 'Resolve the open file confirmation first.')
+      return false
+    }
+    if (!this.dirty) return true
+    const before = this.editor?.state.doc
+    this.pending = 'discard'
+    this.draw()
+    try {
+      if (!(await confirmAction('Discard unsaved changes?', this.path, 'Discard', true))) return false
+      if (before !== this.editor?.state.doc) {
+        toast('The file changed while the prompt was open. Review your edits before closing.')
+        return false
+      }
+      return true
+    } finally {
+      this.pending = undefined
+      if (!this.remote.disposed) this.draw()
+    }
+  }
   async save() {
-    if (!this.editor || this.readOnly || this.saving) return
+    if (!this.editor || this.readOnly || this.pending) return
     if (!this.dirty) {
       toast('No changes to save')
       return
@@ -294,22 +326,24 @@ class DocumentTab {
       throw new Error('Disconnected. Copy your edits before closing this file.')
     const channel = this.remote.files
     if (!channel) throw new Error('Reconnect SFTP before saving. Your edits are still open.')
-    if (
-      !(await confirmAction(
+    const doc = this.editor.state.doc
+    this.pending = 'save'
+    this.draw()
+    try {
+      if (!(await confirmAction(
         'Save remote changes?',
         this.path +
           '\n\nMoonTerm will replace the file after checking for conflicts. Replacement can change ACLs, extended attributes and hard links. Saving a service or access configuration can interrupt access.',
         'Save changes',
-      ))
-    )
-      return
-    if (channel !== this.remote.files || !this.remote.connected)
-      throw new Error('The file connection changed. Review your edits and save again.')
-    const doc = this.editor.state.doc
-    const content = doc.sliceString(0, doc.length, this.file.eol === 'CRLF' ? '\r\n' : '\n')
-    this.saving = true
-    this.draw()
-    try {
+      ))) return
+      if (this.remote.disposed || this.remote.docs.get(this.path) !== this) return
+      if (channel !== this.remote.files || !this.remote.connected)
+        throw new Error('The file connection changed. Review your edits and save again.')
+      if (!this.editor.state.doc.eq(doc))
+        throw new Error('The file changed while the prompt was open. Review your edits and save again.')
+      const content = doc.sliceString(0, doc.length, this.file.eol === 'CRLF' ? '\r\n' : '\n')
+      this.saving = true
+      this.draw()
       this.file.rev = await call<string>('write', {
         session: this.remote.id,
         path: this.path,
@@ -317,14 +351,16 @@ class DocumentTab {
         bom: this.file.bom,
         rev: this.file.rev,
       })
+      if (this.remote.disposed) return
       this.file.size = new TextEncoder().encode(content).length + (this.file.bom ? 3 : 0)
-      this.dirty = !this.editor.state.doc.eq(doc)
-      if (!this.dirty) this.marker.textContent = ''
-      toast('Saved ' + basename(this.path))
-      run(() => this.remote.files?.load())
+      this.savedDoc = doc
+      this.updateDirty(this.editor.state.doc)
+      toast('Saved ' + basename(this.path) + (this.dirty ? ' · Newer edits are still unsaved' : ''))
+      if (channel === this.remote.files) run(() => channel.load())
     } finally {
       this.saving = false
-      this.draw()
+      this.pending = undefined
+      if (!this.remote.disposed) this.draw()
     }
   }
   focus() {
@@ -375,7 +411,14 @@ export class Remote {
   get config() {
     return this.prefs
   }
+  get editorLight() {
+    return resolveTheme(this.meter.profile.options?.palette || this.prefs.theme).light
+  }
   private loss = div('channelNotice')
+  private frames = new TerminalFrames(raw => {
+    this.term.write(Uint8Array.from(raw, c => c.charCodeAt(0)))
+  })
+  private desktop?: VncView
   private restoreView?: ReturnType<Files['viewState']>
   private repairBusy = false
   private opening = new Map<string, Files>()
@@ -412,7 +455,7 @@ export class Remote {
     this.blocks.node.hidden = true
     this.pcButton.disabled = true
     const t = kind(meter.profile)
-    this.tab.hidden = t === 'sftp'
+    this.tab.hidden = t === 'sftp' || t === 'vnc'
     this.pcButton.hidden = !fileMode(t)
     this.blockButton.hidden = t !== 'ssh' && t !== 'terminal'
     this.bar.append(
@@ -448,22 +491,8 @@ export class Remote {
       )
     }
     this.term.onData((text) => {
-      if (!this.connected || this.paused || t === 'sftp') return
-      this.hints?.input(
-        text === '\x7f' || text === '\b'
-          ? -1
-          : /^[A-Za-z0-9_.+,=% -]{1,90}$/.test(text)
-            ? text.length
-            : undefined,
-      )
-      if (['serial', 'telnet', 'tcp'].includes(t)) {
-        const o = meter.profile.options!
-        if (o.backspace === 'bs') text = text.replaceAll('\x7f', '\b')
-        if (o.localEcho) this.term.write(text.replaceAll('\r', '\r\n'))
-        if (o.lineEnd !== 'cr') text = text.replaceAll('\r', o.lineEnd === 'lf' ? '\n' : '\r\n')
-      }
-      meter.terminal.tx += bytes(text)
-      post('input', { session: id, text })
+      if (!this.connected || this.paused || t === 'sftp' || t === 'vnc') return
+      this.sendTyped(text)
       this.broadcast?.(text)
     })
     this.term.onResize(({ cols, rows }) => {
@@ -665,7 +694,7 @@ export class Remote {
         ),
       ),
     )
-    extras.hidden = t === 'sftp'
+    extras.hidden = t === 'sftp' || t === 'vnc'
     this.terminalTools.append(
       btn('Find in terminal (Ctrl+Shift+F)', Search, () => this.find()),
       btn('Copy selection or visible terminal', Copy, () =>
@@ -687,11 +716,20 @@ export class Remote {
       this.shell,
       this.blocks.node,
     )
+    if (t === 'vnc') this.terminalTools.remove()
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(this.viewport)
     this.tab.classList.add('selected')
   }
   mount() {
+    if (kind(this.meter.profile) === 'vnc') {
+      this.shell.replaceChildren()
+      this.bar.replaceChildren()
+      this.desktop = new VncView(this.id, this.shell, this.bar,
+        n => this.meter.terminal.tx += n,
+        reason => { post('disconnect', {session: this.id}); this.end(reason) })
+      return
+    }
     this.term.open(this.viewport)
     this.updateTheme()
     this.renderer()
@@ -718,7 +756,7 @@ export class Remote {
     this.loss.hidden = false
     this.loss.replaceChildren(
       icon(WifiOff, 15),
-      span('truncate grow', 'SFTP unavailable · SSH terminal still open'),
+      span('truncate grow', this.tab.hidden ? 'SFTP unavailable' : 'SFTP unavailable · SSH terminal still open'),
       btn('Retry SFTP', RotateCw, () => this.recover(), 'secondary small', 'Retry SFTP'),
     )
     this.filePane.replaceChildren(
@@ -786,7 +824,7 @@ export class Remote {
         toast('The requested SFTP folder was unavailable. Opened the server home folder.')
       }
     })
-    if (kind(this.meter.profile) === 'sftp') this.select(undefined, this.files.pc)
+    if (this.tab.hidden && !this.current) this.select(undefined, this.files.pc)
   }
   private renderer() {
     if (this.gl) {
@@ -820,17 +858,39 @@ export class Remote {
   }
   updateTheme(id = this.prefs.theme) {
     const colors = resolveTheme(this.meter.profile.options?.palette || id)
-    for (const doc of this.docs.values()) doc.theme(resolveTheme(id).light)
+    for (const doc of this.docs.values()) doc.theme(colors.light)
     this.term.options.theme = terminalPalette(colors)
     this.term.options.minimumContrastRatio = colors.id === 'contrast' ? 7 : 4.5
     this.viewport.style.backgroundColor = colors.bg
     this.shell.style.backgroundColor = colors.bg
   }
+  sendTyped(text: string) {
+    const t = kind(this.meter.profile)
+    if (!this.connected || this.paused || t === 'sftp' || t === 'vnc') return
+    this.hints?.input(
+      text === '\x7f' || text === '\b'
+        ? -1
+        : /^[A-Za-z0-9_.+,=% -]{1,90}$/.test(text)
+          ? text.length
+          : undefined,
+    )
+    if (['serial', 'telnet', 'tcp'].includes(t)) {
+      const o = this.meter.profile.options!
+      if (o.backspace === 'bs') text = text.replaceAll('\x7f', '\b')
+      if (o.localEcho) {
+        this.frames.flush()
+        this.term.write(text.replaceAll('\r', '\r\n'))
+      }
+      if (o.lineEnd !== 'cr') text = text.replaceAll('\r', o.lineEnd === 'lf' ? '\n' : '\r\n')
+    }
+    this.meter.terminal.tx += bytes(text)
+    post('input', { session: this.id, text })
+  }
   get canType() {
-    return !this.paused
+    return !this.desktop && !this.paused
   }
   get viewingTerminal() {
-    return !this.tab.hidden && !this.shell.hidden
+    return !this.desktop && !this.tab.hidden && !this.shell.hidden
   }
   pauseInput() {
     if (this.tab.hidden || !this.connected) return
@@ -843,6 +903,7 @@ export class Remote {
     this.pauseBar.hidden = !this.paused
     this.term.options.disableStdin = this.paused
     if (!this.viewingTerminal) this.select()
+    else this.changed()
     this.term.focus()
   }
   zoom(delta: number) {
@@ -1013,8 +1074,7 @@ export class Remote {
     return [...this.docs.values()].some((d) => d.dirty)
   }
   async closeDoc(doc: DocumentTab) {
-    if (doc.dirty && !(await confirmAction('Discard unsaved changes?', doc.path, 'Discard', true)))
-      return
+    if (!(await doc.canClose()) || this.disposed || this.docs.get(doc.path) !== doc) return
     this.docs.delete(doc.path)
     doc.destroy()
     if (this.current === doc) this.select()
@@ -1046,6 +1106,7 @@ export class Remote {
   }
   focus() {
     if (this.node.offsetWidth === 0) return
+    if (this.desktop) return this.desktop.focus()
     if (this.extra) return
     if (this.current) this.current.focus()
     else {
@@ -1054,11 +1115,11 @@ export class Remote {
     }
   }
   receive(bytes: string) {
-    const data = Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))
-    this.meter.terminal.rx += data.byteLength
-    this.term.write(data, () => {
-      if (!this.disposed) post('ack', { session: this.id })
-    })
+    if (this.disposed) return
+    const raw = atob(bytes)
+    this.meter.terminal.rx += raw.length
+    if (this.desktop) return this.desktop.receive(Uint8Array.from(raw, c => c.charCodeAt(0)))
+    this.frames.push(raw)
   }
   end(reason: string) {
     if (!this.connected || this.disposed) return
@@ -1067,6 +1128,8 @@ export class Remote {
     this.hints?.forgetNames()
     this.connected = false
     this.detachFiles()
+    this.desktop?.dispose()
+    this.frames.flush()
     this.meter.end(reason)
     // onData already ignores disconnected sessions. Keep xterm keyboard handling available for selection and copy.
     this.term.options.disableStdin = false
@@ -1084,6 +1147,8 @@ export class Remote {
   }
   dispose() {
     this.hints?.dispose()
+    this.desktop?.dispose()
+    this.frames.cancel()
     this.meter.dispose()
     this.disposed = true
     clearTimeout(this.copyTimer)

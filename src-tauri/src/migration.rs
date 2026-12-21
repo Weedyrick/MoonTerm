@@ -186,6 +186,7 @@ impl Batch {
         } else if get("PortNumber").is_empty() {
             match kind {
                 "tcp" | "telnet" => 23,
+                "vnc" => 5900,
                 "rdp" => 3389,
                 _ => 22,
             }

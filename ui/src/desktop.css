@@ -878,21 +878,6 @@ input.prefSwitch:focus-visible {
   #utilities button:last-child:after {
     display: none;
   }
-  #utilities button:first-child,
-  #utilities button:nth-child(5) {
-    font-size: 0;
-    gap: 0;
-  }
-  #utilities button:first-child:after {
-    content: 'ClamAV';
-    font-size: 11px;
-    margin-left: 6px;
-  }
-  #utilities button:nth-child(5):after {
-    content: 'Shortcuts';
-    font-size: 11px;
-    margin-left: 6px;
-  }
   .setup .hero {
     height: 70px;
   }

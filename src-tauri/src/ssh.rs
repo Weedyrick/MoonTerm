@@ -75,6 +75,8 @@ fn jump_profile(p: &Profile) -> Result<Option<Profile>> {
     let Some((user, host, port)) = p.jump() else {
         return Ok(None);
     };
+    // Bracketed IPv6 literals are valid in -J syntax but not as a bare hostname.
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     let jp = Profile::saved(&json!({
         "id": Uuid::new_v4().to_string(),
         "name": "jump host",
@@ -264,6 +266,105 @@ impl russh::client::Handler for KeyCheck {
         Ok(false)
     }
 }
+fn destination(host: &str, port: u16) -> crate::proxy::Dest<'_> {
+    match host.parse() {
+        Ok(ip) => crate::proxy::Dest::Ip(ip, port),
+        Err(_) => crate::proxy::Dest::Domain(host, port),
+    }
+}
+
+// OpenSSH connects only to this per-session loopback port. Each authorised
+// child gets one stream to the same pinned destination. Proxy credentials
+// never enter the child environment, command line or a temporary file.
+struct Relay {
+    port: u16,
+    permits: Arc<Mutex<std::collections::HashMap<u32, std::time::Instant>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Relay {
+    fn open(p: &Profile) -> Result<Option<Self>> {
+        let Some(spec) = crate::options::parse_proxy(&p.options.proxy)? else {
+            return Ok(None);
+        };
+        ensure!(p.options.jump.is_empty(), "Choose a proxy or a jump host, not both.");
+        let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_nonblocking(true)?;
+        let listener = tokio::net::TcpListener::from_std(socket)?;
+        let port = listener.local_addr()?.port();
+        let limit = Duration::from_secs(p.options.timeout.into());
+        let host = Arc::new(p.host.clone());
+        let target_port = p.port;
+        let spec = Arc::new(spec);
+        let permits = Arc::new(Mutex::new(std::collections::HashMap::<u32, std::time::Instant>::new()));
+        let children = permits.clone();
+        let task = tokio::spawn(async move {
+            // Dropping this set aborts outstanding dials and active streams.
+            let mut streams = tokio::task::JoinSet::new();
+            while let Ok((mut client, peer)) = listener.accept().await {
+                while streams.try_join_next().is_some() {}
+                if !peer.ip().is_loopback() || streams.len() >= 32 {
+                    continue;
+                }
+                let children = children.clone();
+                let spec = spec.clone();
+                let host = host.clone();
+                streams.spawn(async move {
+                    // The TCP handshake can finish before spawn returns a PID.
+                    let mut allowed = false;
+                    for _ in 0..20 {
+                        let Ok(pid) = tokio::task::spawn_blocking(move || {
+                            crate::pc::relay_owner(peer.port(), port)
+                        }).await else { return };
+                        if let Some(pid) = pid {
+                            if children.lock().unwrap().remove(&pid)
+                                .is_some_and(|expires| expires > std::time::Instant::now()) {
+                                allowed = true;
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    if !allowed { return; }
+                    let dest = destination(&host, target_port);
+                    if let Ok(Ok(mut upstream)) = tokio::time::timeout(
+                        limit, crate::proxy::connect(&spec, &dest)
+                    ).await {
+                        let _ = client.set_nodelay(true);
+                        let _ = upstream.set_nodelay(true);
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                    }
+                });
+            }
+        });
+        Ok(Some(Self { port, permits, task }))
+    }
+    fn permit(&self, pid: Option<u32>) -> Result<()> {
+        let pid = pid.context("Could not identify the OpenSSH process for proxy routing.")?;
+        let now = std::time::Instant::now();
+        let mut permits = self.permits.lock().unwrap();
+        permits.retain(|_, expiry| *expiry > now);
+        permits.insert(pid, now + Duration::from_secs(15));
+        Ok(())
+    }
+}
+
+fn route(p: &Profile, relay: Option<&Relay>) -> (String, u16, &'static str) {
+    if let Some(relay) = relay {
+        return ("127.0.0.1".into(), relay.port, "inet");
+    }
+    let family = match p.options.family.as_str() {
+        "ipv4" => "inet",
+        "ipv6" => "inet6",
+        _ => "any",
+    };
+    (p.host.clone(), p.port, family)
+}
+
 async fn handshake(p: &Profile, known: &[Value]) -> Result<Value> {
     use russh::{client, keys::Algorithm, Error};
     use tokio::{
@@ -273,37 +374,45 @@ async fn handshake(p: &Profile, known: &[Value]) -> Result<Value> {
     let endpoint = p.endpoint();
     let limit = Duration::from_secs(p.options.timeout.into());
     let end = Instant::now() + limit;
-    let addresses: Vec<_> = timeout_at(end, lookup_host((p.host.as_str(), p.port)))
-        .await
-        .with_context(|| {
-            format!("DNS lookup timed out for {endpoint}. Check the hostname and DNS settings.")
-        })?
-        .with_context(|| {
-            format!("Cannot resolve {endpoint}. Check the hostname and DNS settings.")
-        })?
-        .filter(|addr| match p.options.family.as_str() {
-            "ipv4" => addr.is_ipv4(),
-            "ipv6" => addr.is_ipv6(),
-            _ => true,
-        })
-        .collect();
-    ensure!(!addresses.is_empty(),"No address for {endpoint} matches the selected address family. Choose Auto in Connection settings.");
-    let socket = timeout_at(end, TcpStream::connect(&addresses[..]))
-        .await
-        .with_context(|| {
-            format!(
-                "Could not reach {endpoint} within {} seconds. Check the port, network and VPN.",
-                limit.as_secs()
-            )
-        })?
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::ConnectionRefused => anyhow::anyhow!(
-                "Connection refused by {endpoint}. Check which port the SSH service uses."
-            ),
-            _ => {
-                anyhow::anyhow!("Could not reach {endpoint}. Check the port, network and VPN. {e}")
-            }
-        })?;
+    // Only the proxy resolves the destination when a relay is configured.
+    let relay = crate::options::parse_proxy(&p.options.proxy)?;
+    let socket = if let Some(spec) = relay.as_ref() {
+        ensure!(p.options.jump.is_empty(), "Choose a proxy or a jump host, not both.");
+        timeout_at(end, crate::proxy::connect(spec, &destination(&p.host, p.port)))
+            .await.context("Proxy connection timed out.")??
+    } else {
+        let addresses: Vec<_> = timeout_at(end, lookup_host((p.host.as_str(), p.port)))
+            .await
+            .with_context(|| {
+                format!("DNS lookup timed out for {endpoint}. Check the hostname and DNS settings.")
+            })?
+            .with_context(|| {
+                format!("Cannot resolve {endpoint}. Check the hostname and DNS settings.")
+            })?
+            .filter(|addr| match p.options.family.as_str() {
+                "ipv4" => addr.is_ipv4(),
+                "ipv6" => addr.is_ipv6(),
+                _ => true,
+            })
+            .collect();
+        ensure!(!addresses.is_empty(),"No address for {endpoint} matches the selected address family. Choose Auto in Connection settings.");
+        timeout_at(end, TcpStream::connect(&addresses[..]))
+            .await
+            .with_context(|| {
+                format!(
+                    "Could not reach {endpoint} within {} seconds. Check the port, network and VPN.",
+                    limit.as_secs()
+                )
+            })?
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::ConnectionRefused => anyhow::anyhow!(
+                    "Connection refused by {endpoint}. Check which port the SSH service uses."
+                ),
+                _ => {
+                    anyhow::anyhow!("Could not reach {endpoint}. Check the port, network and VPN. {e}")
+                }
+            })?
+    };
     let mut config = client::Config {
         inactivity_timeout: Some(limit),
         ..Default::default()
@@ -482,7 +591,7 @@ pub async fn probe(p: &Profile, saved: Value) -> Result<Value> {
         if jump_state == "trusted" && !saved[&jendpoint].is_null() {
             jpin = saved[&jendpoint].clone()
         }
-        jump = json!({"endpoint": jendpoint, "pin": jpin});
+        jump = json!({"endpoint": jendpoint, "pin": jpin, "old": jknown.first()});
     }
     Ok(json!({"state":state,"endpoint":endpoint,"pin":candidate,"old":known.first(),"jump":jump,"jumpState":jump_state}))
 }
@@ -494,7 +603,7 @@ pub async fn crypto_info(p: &Profile, pin: &Value, jump_pin: Option<&Value>) -> 
         pin["endpoint"] == p.endpoint() && pin["key"].is_string(),
         "Verify the host key first."
     );
-    let path = store::root()?.join(format!("{}.pub", Uuid::new_v4()));
+    let path = store::folder("Temp")?.join(format!("{}.pub", Uuid::new_v4()));
     let _public = PinFile(path.clone());
     let alg = s(pin, "algorithm");
     let allowed = if alg == "ssh-rsa" {
@@ -517,14 +626,11 @@ pub async fn crypto_info(p: &Profile, pin: &Value, jump_pin: Option<&Value>) -> 
         }
     }
     let identity = path.to_string_lossy().replace('\\', "/");
-    let family = match p.options.family.as_str() {
-        "ipv4" => "inet",
-        "ipv6" => "inet6",
-        _ => "any",
-    };
+    let relay = Relay::open(p)?;
+    let (host, port, family) = route(p, relay.as_ref());
     let mut args = vec![
         "-p".to_string(),
-        p.port.to_string(),
+        port.to_string(),
         "-l".to_string(),
         p.user.clone(),
         "-vv".to_string(),
@@ -546,7 +652,10 @@ pub async fn crypto_info(p: &Profile, pin: &Value, jump_pin: Option<&Value>) -> 
         args.push("-J".to_string());
         args.push(target);
     }
-    args.push(p.host.clone());
+    if relay.is_some() {
+        args.extend(["-F".into(), "none".into()]);
+    }
+    args.push(host);
     let mut child = Command::new(exe("ssh"))
         .args(&args)
         .creation_flags(NO_WINDOW)
@@ -555,6 +664,9 @@ pub async fn crypto_info(p: &Profile, pin: &Value, jump_pin: Option<&Value>) -> 
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    if let Some(r) = &relay {
+        r.permit(child.id())?;
+    }
     let mut stderr = child.stderr.take().unwrap();
     let limit = Duration::from_secs(p.options.timeout as u64 + 5);
     let mut text = Vec::new();
@@ -625,6 +737,7 @@ impl FileSlot {
     }
 }
 pub struct Link {
+    relay: Option<Relay>,
     command: Vec<String>,
     environment: Vec<(String, String)>,
     host: String,
@@ -670,8 +783,7 @@ impl Link {
         if self.environment.is_empty() {
             cmd.arg("-oBatchMode=yes");
         }
-        // Command blocks reuse the connection options but never open another tunnel.
-        cmd.arg("-oClearAllForwardings=yes");
+        // The shared channel arguments exclude the terminal's port forwards.
         let start = std::time::Instant::now();
         let mut child = cmd
             .args(["-T", &self.host, &text])
@@ -681,6 +793,9 @@ impl Link {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+        if let Some(r) = &self.relay {
+            r.permit(child.id())?;
+        }
         async fn capture(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<String> {
             let mut output = Vec::new();
             let mut buf = [0u8; 8192];
@@ -721,6 +836,9 @@ impl Link {
     pub fn close(&self) {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
+        }
+        if let Some(r) = &self.relay {
+            r.task.abort();
         }
         if let Some(mut child) = self.process.lock().unwrap().take() {
             let _ = child.start_kill();
@@ -827,7 +945,7 @@ pub fn start(
         pin["endpoint"] == p.endpoint() && pin["key"].is_string(),
         "Verify the host key first."
     );
-    let path = store::root()?.join(format!("{}.pub", Uuid::new_v4()));
+    let path = store::folder("Temp")?.join(format!("{}.pub", Uuid::new_v4()));
     // Keep the address out of the temporary file while showing the real host in prompts.
     let public = PinFile(path.clone());
     let alg = s(pin, "algorithm");
@@ -856,9 +974,11 @@ pub fn start(
     }
     drop(out);
     let identity = path.to_string_lossy().replace('\\', "/");
+    let relay = Relay::open(&p)?;
+    let (host, port, family) = route(&p, relay.as_ref());
     let args = vec![
         "-p".to_owned(),
-        p.port.to_string(),
+        port.to_string(),
         "-l".into(),
         p.user.clone(),
         "-oStrictHostKeyChecking=yes".into(),
@@ -875,14 +995,7 @@ pub fn start(
             "-oCompression={}",
             if p.options.compression { "yes" } else { "no" }
         ),
-        format!(
-            "-oAddressFamily={}",
-            match p.options.family.as_str() {
-                "ipv4" => "inet",
-                "ipv6" => "inet6",
-                _ => "any",
-            }
-        ),
+        format!("-oAddressFamily={family}"),
         "-oNumberOfPasswordPrompts=1".into(),
         "-oPermitLocalCommand=no".into(),
         "-oControlMaster=no".into(),
@@ -890,14 +1003,7 @@ pub fn start(
         "-oForwardAgent=no".into(),
     ];
     let mut args = args;
-    // Port forwarding rules replace the blanket ClearAllForwardings option.
     let forwards = p.forward_args();
-    if forwards.is_empty() {
-        args.push("-oClearAllForwardings=yes".into());
-    } else {
-        args.extend(forwards);
-        args.push("-oExitOnForwardFailure=yes".into());
-    }
     if let Some(target) = p.jump_target() {
         args.push("-J".into());
         args.push(target);
@@ -905,6 +1011,9 @@ pub fn start(
     if limit_agent && matches!(p.auth.as_str(), "agent" | "interactive") {
         // Restrict agent offers to configured identities. Leave the agent and its keys untouched.
         args.push("-oIdentitiesOnly=yes".into());
+    }
+    if p.auth == "agent" {
+        args.push("-oPreferredAuthentications=publickey".into());
     }
     if p.auth == "key" {
         ensure!(Path::new(&p.key).is_file(), "Private key not found.");
@@ -941,28 +1050,25 @@ pub fn start(
     }
     let mut shell = CommandBuilder::new(exe("ssh"));
     let mut file_cmd = Command::new(exe("ssh"));
+    // Keep user and system OpenSSH config from redirecting the loopback hop.
+    #[cfg(not(feature = "fixture"))]
+    if relay.is_some() {
+        args.extend(["-F".into(), "none".into()]);
+    }
     #[cfg(feature = "fixture")]
     {
         args.extend(["-F".into(), "none".into(), "-oIdentityAgent=none".into()]);
     }
     shell.args(&args);
-    // The SFTP channel uses its own connection and must not bind forwarded ports again.
-    let mut file_args = Vec::new();
-    let mut skip = false;
-    for a in &args {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if a == "-L" || a == "-R" || a == "-D" {
-            skip = true;
-            continue;
-        }
-        if a == "-oExitOnForwardFailure=yes" {
-            continue;
-        }
-        file_args.push(a.clone());
+    // Only the interactive shell owns the forwarding listeners. SFTP, retries
+    // and block commands must never try to bind those ports a second time.
+    if forwards.is_empty() {
+        shell.arg("-oClearAllForwardings=yes");
+    } else {
+        shell.args(&forwards);
+        shell.arg("-oExitOnForwardFailure=yes");
     }
+    let mut file_args = args;
     file_args.push("-oClearAllForwardings=yes".into());
     file_cmd.args(&file_args);
     shell.env("TERM", &p.options.term);
@@ -1005,9 +1111,9 @@ pub fn start(
     } else if p.auth == "interactive" {
         file_cmd.arg("-oBatchMode=yes");
     }
-    shell.args(["-tt", &p.host]);
+    shell.args(["-tt", &host]);
     file_cmd
-        .args(["-s", &p.host, "sftp"])
+        .args(["-s", &host, "sftp"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1033,9 +1139,10 @@ pub fn start(
         (None, None)
     };
     let link = Arc::new(Link {
-        command: args,
+        command: file_args,
         environment,
-        host: p.host,
+        host,
+        relay,
         master,
         input,
         killer: Mutex::new(None),
@@ -1118,7 +1225,13 @@ impl Pending {
             let mut child = {
                 let mut killer = link.killer.lock().unwrap();
                 ensure!(!link.closed.load(Ordering::SeqCst), "Connection canceled.");
-                let process = slave.spawn_command(command)?;
+                let mut process = slave.spawn_command(command)?;
+                if let Some(r) = &link.relay {
+                    if let Err(e) = r.permit(process.process_id()) {
+                        let _ = process.kill();
+                        return Err(e);
+                    }
+                }
                 *killer = Some(process.clone_killer());
                 process
             };
@@ -1195,8 +1308,6 @@ impl Link {
         if self.environment.is_empty() {
             cmd.arg("-oBatchMode=yes");
         }
-        // The file channel never binds the terminal's forwarded ports a second time.
-        cmd.arg("-oClearAllForwardings=yes");
         cmd.args(["-s", &self.host, "sftp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1234,6 +1345,9 @@ impl Link {
             let mut process = link.process.lock().unwrap();
             ensure!(!link.closed.load(Ordering::SeqCst), "Disconnected.");
             let mut client = file_cmd.spawn()?;
+            if let Some(r) = &link.relay {
+                r.permit(client.id())?;
+            }
             let stream = tokio::io::join(client.stdout.take().unwrap(), client.stdin.take().unwrap());
             let stderr = client.stderr.take().unwrap();
             *process = Some(client);

@@ -96,6 +96,7 @@ const groups: [Group, IconNode, string, Spec[]][] = [
           telnet: 'Telnet',
           tcp: 'Raw TCP',
           local: 'Local shell',
+          vnc: 'VNC',
           rdp: 'Remote Desktop',
         },
       ],
@@ -110,7 +111,7 @@ const groups: [Group, IconNode, string, Spec[]][] = [
       [
         'family',
         'Address family',
-        'Applies to SSH, SFTP, Telnet and TCP.',
+        'Applies to SSH, SFTP, VNC, Telnet and TCP.',
         { auto: 'Automatic', ipv4: 'IPv4 only', ipv6: 'IPv6 only' },
       ],
       [
@@ -465,7 +466,7 @@ export async function preferences(
   nav.append(
     span('spacer'),
     btn('Keyboard shortcuts', Keyboard, shortcuts, 'plain', 'Shortcuts'),
-    div('settingsVersion', icon(ShieldCheck, 15), 'MoonTerm 1.9.2'),
+    div('settingsVersion', icon(ShieldCheck, 15), 'MoonTerm 1.10.0'),
   )
   query.oninput = draw
   query.onkeydown = (e) => {

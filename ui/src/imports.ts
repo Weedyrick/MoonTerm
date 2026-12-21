@@ -21,7 +21,7 @@ export async function importProfiles(prefs: Prefs, saved: Profile[]) {
   input.autocomplete = 'off'
   input.maxLength = 32768
   input.placeholder =
-    'Web 01 | admin@web.example.org:2222\nBackups | sftp://ops@files.example.org/archive\nrdp://desktop.example.org'
+    'Web 01 | admin@web.example.org:2222\nBackups | sftp://ops@files.example.org/archive\nvnc://studio.example.org:5900\nrdp://desktop.example.org'
   const group = field('text', 'Optional group')
   group.maxLength = 40
   const user = field('text', 'For SSH or SFTP', prefs.defaultUser)
@@ -33,7 +33,7 @@ export async function importProfiles(prefs: Prefs, saved: Profile[]) {
     div('row', icon(FolderInput, 20), el('strong', '', 'Add multiple saved sessions')),
     span(
       'muted',
-      'Use one address per line. Add a name before | if you like. Supports SSH, SFTP, RDP, TCP and Telnet. Omit all passwords and private keys.',
+      'Use one address per line. Add a name before | if you like. Supports SSH, SFTP, VNC, RDP, TCP and Telnet. Omit all passwords and private keys.',
     ),
     input,
     div('formGrid', labeled('Group', group), labeled('Default SSH user', user)),
@@ -71,7 +71,7 @@ export async function importProfiles(prefs: Prefs, saved: Profile[]) {
         if (parts.length > 1 || alias.length > 100 || /[\x00-\x1f]/.test(alias))
           return 'Invalid display name'
         const m =
-          /^(?:(ssh|sftp|tcp|telnet|rdp):\/\/)?(?:([^@\s:/]+)@)?(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9._-]+)(?::(\d{1,5}))?(\/[^?#]*)?$/i.exec(
+          /^(?:(ssh|sftp|tcp|telnet|vnc|rdp):\/\/)?(?:([^@\s:/]+)@)?(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9._-]+)(?::(\d{1,5}))?(\/[^?#]*)?$/i.exec(
             address,
           )
         if (!m || m[3].startsWith('-')) return 'Use a single hostname or address without a password'

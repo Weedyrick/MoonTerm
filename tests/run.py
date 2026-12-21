@@ -149,6 +149,7 @@ async def wait_child(proc, seconds=25):
             await asyncio.to_thread(proc.wait)
             raise TimeoutError("Test child failed to exit in time")
         await asyncio.sleep(.05)
+    if proc.returncode: print("child exit",hex(proc.returncode),flush=True)
     return proc.returncode
 
 def counters():
@@ -208,13 +209,13 @@ class Server(asyncssh.SSHServer):
             raise asyncssh.DisconnectError(2,'Too many authentication failures')
         return True
     def auth_completed(self):
-        if login_test or terminal_test: login_successes.append(self.accepted_method)
+        if login_test or terminal_test or check_connections: login_successes.append(self.accepted_method)
     def password_auth_supported(self):
         return True
     def public_key_auth_supported(self):
         return True
     def validate_password(self, username, password):
-        if username == ("root" if root_test else "tester") and password == secret and root_phase!="refused":
+        if username == ("reaper" if root_phase=="tab" else "root" if root_test else "tester") and password == secret and root_phase!="refused":
             self.accepted_method='password'
             auths.append("password")
             return True
@@ -240,6 +241,9 @@ class Files(asyncssh.SFTPServer):
         a.permissions=stat.S_IFMT(a.permissions) | modes.get(posixpath.normpath(path),mode)
         return a
     def open(self,path,pflags,attrs):
+        name=posixpath.normpath(path)
+        if check_connections and name in (b'/.restricted.txt',b'/.blocked.txt') and not modes[name]&0o400:
+            raise asyncssh.SFTPPermissionDenied('Permission denied')
         if path.startswith(b"/proc/") and (work/"visibility").exists() and (work/"visibility").read_text()=="off":
             raise asyncssh.SFTPPermissionDenied('Simulated restricted procfs')
         return super().open(path,pflags,attrs)
@@ -250,10 +254,14 @@ class Files(asyncssh.SFTPServer):
     def lstat(self,path):
         return self.attributes(path,super().lstat(path))
     async def scandir(self,path):
+        if check_connections and posixpath.normpath(path)==b'/.restricted' and modes[b'/.restricted']&0o500!=0o500:
+            raise asyncssh.SFTPPermissionDenied('Permission denied')
         async for entry in super().scandir(path):
             entry.attrs=self.attributes(posixpath.join(path,entry.filename),entry.attrs)
             yield entry
     def setstat(self,path,attrs):
+        if check_connections and posixpath.normpath(path)==b'/.blocked.txt':
+            raise asyncssh.SFTPPermissionDenied('Permission denied')
         if attrs.permissions is not None:
             modes[posixpath.normpath(path)]=attrs.permissions&0o7777
     def posix_rename(self,old,new):
@@ -273,7 +281,7 @@ async def shell(proc):
     proc.stdout.write("Connected to an isolated SSH and SFTP workspace.\r\n\r\n")
     if root_test:
         proc.stdout.write(f"Authenticated fixture console {len(login_successes)}\r\n")
-        proc.stdout.write("\x1b[32mroot@loopback\x1b[0m:\x1b[34m~\x1b[0m# ")
+        proc.stdout.write("\x1b[32m"+proc.get_extra_info("username")+"@loopback\x1b[0m:\x1b[34m~\x1b[0m# ")
     else:
         proc.stdout.write("\x1b[32mtester@loopback\x1b[0m:\x1b[34m~\x1b[0m$ ")
     try:
@@ -299,6 +307,12 @@ async def shell(proc):
 
 async def main():
     global root_phase
+    if check_connections:
+        (root/'.restricted').mkdir()
+        (root/'.restricted'/'inside.txt').write_text('inside')
+        for filename in ['.restricted.txt','.blocked.txt']:
+            (root/filename).write_text('sample')
+        modes.update({b'/.restricted':0o240,b'/.restricted.txt':0o200,b'/.blocked.txt':0o200})
     print(work,flush=True)
     (work/"fixture.bin").write_bytes(bytes(range(256))*4097)
     (root/"notes.txt").write_bytes(b"\xef\xbb\xbfHello MoonTerm\r\nSecond line\r\n")
@@ -401,8 +415,11 @@ async def main():
         return
     if check_connections:
         assert received[:3]==['drop-test-sftp','shell-still-open','disconnect-fixture'],received
+        assert modes[b'/.restricted']==0o740 and modes[b'/.restricted.txt']==0o600 and modes[b'/.blocked.txt']==0o200,modes
         assert len(test_sftp)==4,len(test_sftp)
-        assert len(auths)==14,auths
+        # Three authenticated shells and four SFTP channels. A key may be offered twice.
+        assert login_successes==["key"]*7,login_successes
+        assert "reconnected-shell" in received,received
         data=(work/"profile"/"workspace.sqlite3").read_bytes()
         for forbidden in ["Ops user","West edge","Local lab","tester","127.0.0.1",str(work),"NEVER_KEEP","east.example","Migrated profiles","example_ed25519","Lab network","demo.example"]:
             assert forbidden.encode() not in data
@@ -451,4 +468,3 @@ async def main():
 
 with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
     runner.run(main())
-

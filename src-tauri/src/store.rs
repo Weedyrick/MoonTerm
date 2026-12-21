@@ -19,9 +19,29 @@ pub fn root() -> Result<PathBuf> {
     #[cfg(feature = "fixture")]
     let path = PathBuf::from(std::env::var("MOON_TEST")?).join("profile");
     #[cfg(not(feature = "fixture"))]
-    let path = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("MoonTerm");
+    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LocalAppData unavailable")?).join("MoonTerm");
     std::fs::create_dir_all(&path)?;
     Ok(path)
+}
+
+// Keep application-owned local files together. Fixture runs use an isolated root.
+pub fn folder(name: &str) -> Result<PathBuf> {
+    ensure!(matches!(name, "Temp" | "WebView" | "Exports" | "Downloads"), "Unknown workspace folder");
+    let path = root()?.join(name);
+    std::fs::create_dir_all(&path)?;
+    Ok(path)
+}
+
+pub fn prepare_local_storage() -> Result<()> {
+    // Set only this process's environment before Tauri starts its worker threads.
+    let temp = folder("Temp")?;
+    for key in ["TMP", "TEMP", "TMPDIR"] {
+        std::env::set_var(key, &temp);
+    }
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", folder("WebView")?);
+    folder("Downloads")?;
+    folder("Exports")?;
+    Ok(())
 }
 
 // DPAPI user scope. Only the collection number and ciphertext enter SQLite or its journal.
@@ -72,6 +92,9 @@ pub const HOSTS: i64 = 2;
 // whole envelope are each protected with Windows DPAPI for the current account only.
 const VAULT_KEY: i64 = 11;
 const SEAL_MAGIC: &[u8; 4] = b"MTV2";
+// DPAPI-only one-shot secrets (typed while the vault is locked) carry their own marker so
+// a password that happens to begin with "MTV2" is never mistaken for a sealed envelope.
+const ONESHOT_MAGIC: &[u8; 4] = b"MTD1";
 type AesKey = aes_gcm::Key<aes_gcm::Aes256Gcm>;
 type AesNonce = aes_gcm::Nonce<aes_gcm::aes::cipher::consts::U12>;
 
@@ -144,6 +167,9 @@ pub fn unseal_with(db: &Db, cipher: &str) -> Result<Vec<u8>> {
             .context("Damaged saved login.")?,
         false,
     )?;
+    if let Some(secret) = inner.strip_prefix(ONESHOT_MAGIC) {
+        return Ok(secret.to_vec());
+    }
     if !inner.starts_with(SEAL_MAGIC) {
         // Earlier single-layer DPAPI saved logins stay readable.
         return Ok(inner);
@@ -178,7 +204,10 @@ pub fn unseal(cipher: &str) -> Result<Vec<u8>> {
 pub fn seal_oneshot(secret: &[u8]) -> Result<String> {
     let db = Db::open()?;
     if vault_protected(&db) && active_key().is_none() {
-        return Ok(STANDARD.encode(protect(secret, true)?));
+        let mut inner = Vec::with_capacity(ONESHOT_MAGIC.len() + secret.len());
+        inner.extend_from_slice(ONESHOT_MAGIC);
+        inner.extend_from_slice(secret);
+        return Ok(STANDARD.encode(protect(&inner, true)?));
     }
     seal(&db, secret)
 }
@@ -435,8 +464,8 @@ mod import_tests {
     #[test]
     fn a_rejected_automatic_login_requires_review_without_losing_its_saved_login() {
         let db = database();
-        let mut entry = row("Root profile");
-        entry["user"] = json!("root");
+        let mut entry = row("Account profile");
+        entry["user"] = json!("reaper");
         entry["auth"] = json!("password");
         entry["options"] = json!({"loginMode":"auto"});
         let p = Profile::from(&entry).unwrap();
@@ -719,6 +748,22 @@ impl Db {
         })
     }
     pub fn set(&self, id: i64, data: &Value) -> Result<()> {
+        // Transient proxy credentials must never reach a saved session or layout.
+        if matches!(id, SESSIONS | LAYOUTS) {
+            let rows = data.as_array().context("Invalid session collection.")?;
+            for row in rows {
+                let profiles = if id == LAYOUTS {
+                    row["profiles"].as_array().context("Invalid layout.")?.as_slice()
+                } else {
+                    std::slice::from_ref(row)
+                };
+                for profile in profiles {
+                    if let Some(uri) = profile["options"]["proxy"].as_str() {
+                        ensure!(!uri.contains('@'), "Remove proxy credentials before saving.");
+                    }
+                }
+            }
+        }
         let bytes = serde_json::to_vec(data)?;
         ensure!(bytes.len() < 8 * 1024 * 1024, "Collection is too large.");
         let encrypted = protect(&bytes, true)?;
@@ -782,6 +827,9 @@ impl Db {
             || current.auth != attempted.auth
             || current.key != attempted.key
             || current.transport != attempted.transport
+            || current.options.jump != attempted.options.jump
+            || current.options.proxy != crate::options::parse_proxy(&attempted.options.proxy)?
+                .map(|spec| spec.destination()).unwrap_or_default()
             || current.options.login_mode != attempted.options.login_mode
         {
             return Ok(false);
@@ -807,6 +855,9 @@ impl Db {
                 && actual.auth == p.auth
                 && actual.key == p.key
                 && actual.transport == p.transport
+                && actual.options.proxy == p.options.proxy
+                && !actual.options.proxy_auth
+                && actual.options.jump == p.options.jump
                 && actual.options.login_mode == p.options.login_mode
                 && matches!(actual.options.login_mode.as_str(), "inherit" | "auto"),
             "Saved sign-in changed or paused. Review this session first."
@@ -968,7 +1019,7 @@ impl Db {
             }
             "passwordStatus" => self.password_ids(),
             "paths" => {
-                let base = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_else(|| "C:\\Users\\Public".into())).join("Documents");
+                let base = folder("Exports")?;
                 Ok(json!({
                     "backup": base.join("MoonTerm-backup.moonterm").to_string_lossy(),
                     "log": base.join("MoonTerm-security-log.json").to_string_lossy()
@@ -1043,6 +1094,9 @@ impl Db {
                     path.len() > 3 && path.len() < 400 && !path.chars().any(char::is_control),
                     "Choose a backup file."
                 );
+                let meta = std::fs::metadata(path).context("Could not read the backup file.")?;
+                ensure!(meta.is_file(), "Choose a backup file.");
+                ensure!(meta.len() < 16 * 1024 * 1024, "The backup file is too large.");
                 let bytes = std::fs::read(path).context("Could not read the backup file.")?;
                 ensure!(bytes.len() < 16 * 1024 * 1024, "The backup file is too large.");
                 let file: Value = serde_json::from_slice(&bytes).context("This is not a MoonTerm backup file.")?;
@@ -1116,7 +1170,7 @@ impl Db {
             "askLogin" => {
                 let attempted = Profile::from(&m["profile"])?;
                 ensure!(
-                    attempted.user == "root" && self.set_login_mode(&attempted, "ask")?,
+                    !attempted.user.is_empty() && self.set_login_mode(&attempted, "ask")?,
                     "Saved sign-in changed. Review this session first."
                 );
                 self.get(SESSIONS)

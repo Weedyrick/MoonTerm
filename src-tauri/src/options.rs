@@ -98,6 +98,87 @@ mod tests {
             assert!(Profile::from(&p).is_err());
         }
     }
+    #[test]
+    fn ipv6_jump_endpoint_uses_bare_host_for_default_port() {
+        let mut p = legacy();
+        p["options"] = json!({"jump": "ops@[2001:db8::1]:2222"});
+        let ok = Profile::from(&p).unwrap();
+        assert_eq!(ok.jump_endpoint().as_deref(), Some("[2001:db8::1]:2222"));
+        assert_eq!(ok.jump_target().as_deref(), Some("ops@[2001:db8::1]:2222"));
+        p["options"] = json!({"jump": "ops@[2001:db8::1]"});
+        let ok = Profile::from(&p).unwrap();
+        assert_eq!(ok.jump_endpoint().as_deref(), Some("2001:db8::1"));
+        assert_eq!(ok.jump_target().as_deref(), Some("ops@[2001:db8::1]"));
+    }
+    #[test]
+    fn proxies_validate_and_normalize() {
+        let mut p = legacy();
+        let ok_cases: &[&str] = &[
+            "socks5://127.0.0.1:9050",
+            "socks5://relay.int.moon:1080",
+            "http://10.0.0.2:3128",
+            "socks5://user@127.0.0.1",
+            "socks5://user:p%40ss%2Fx@[2001:db8::1]",
+            "http://bob:hunter2@proxy.corp",
+            "HTTP://user:p%25ss%20%40%2F@proxy.corp:3128",
+        ];
+        for (i, value) in ok_cases.iter().enumerate() {
+            p["options"]["proxy"] = json!(value);
+            let spec = Profile::from(&p).unwrap().options.proxy;
+            let spec = crate::options::parse_proxy(&spec).unwrap().unwrap();
+            match i {
+                0 => assert!(spec.user.is_empty() && spec.port == 9050),
+                2 => assert!(spec.user.is_empty() && spec.scheme == "http" && spec.port == 3128),
+                5 => assert_eq!(spec.port, 8080),
+                3 => assert_eq!(spec.port, 1080),
+                4 => {
+                    assert_eq!(spec.user, "user");
+                    assert_eq!(spec.pass, "p@ss/x");
+                    assert_eq!(spec.host, "[2001:db8::1]");
+                }
+                _ => {}
+            }
+            // Canonical output spells out the default port.
+            assert_eq!(parse_proxy(&spec.relay_arg()).unwrap(), Some(spec));
+        }
+        for bad in [
+            "ftp://1.2.3.4:21",
+            "socks5://",
+            "socks5://user [@]bad:1",
+            "http://bob:open sesame@x:1",
+            "socks5://host:99999",
+            "socks5://host:notaport",
+            "http://[::1",
+            "socks5://host:%zz",
+            "socks5://user:a%00b@h:1",
+            "http://a b.com",
+            "http://name%3Apass@relay",
+            "http://name:%+1@relay",
+            "http://relay?query@host",
+            "http://relay#user@host",
+            "socks5://relay:0",
+            "   ",
+        ] {
+            p["options"]["proxy"] = json!(bad);
+            assert!(Profile::from(&p).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn proxies_require_an_ssh_transport_without_a_jump() {
+        let mut p = legacy();
+        p["options"] = json!({"proxy":"socks5://localhost"});
+        for mode in ["terminal", "sftp", "ssh"] {
+            p["transport"] = json!(mode);
+            assert!(Profile::from(&p).is_ok());
+        }
+        p["options"]["jump"] = json!("user@bastion");
+        assert!(Profile::from(&p).is_err());
+        p["options"]["jump"] = json!("");
+        for mode in ["tcp", "local", "telnet", "vnc", "rdp"] {
+            p["transport"] = json!(mode);
+            assert!(Profile::from(&p).is_err());
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -129,6 +210,9 @@ pub struct Options {
     pub remote_forwards: String,
     pub dynamic_forwards: String,
     pub jump: String,
+    // Optional outbound relay (SOCKS5 or HTTP CONNECT). Empty means a direct connection.
+    pub proxy: String,
+    pub proxy_auth: bool,
     pub start_command: String,
 }
 impl Default for Options {
@@ -159,6 +243,8 @@ impl Default for Options {
             remote_forwards: String::new(),
             dynamic_forwards: String::new(),
             jump: String::new(),
+            proxy: String::new(),
+            proxy_auth: false,
             start_command: String::new(),
         }
     }
@@ -326,16 +412,165 @@ pub fn parse_jump(text: &str) -> Result<Option<(String, String, u16)>> {
     };
     Ok(Some((user, host, port)))
 }
+// An outbound relay: socks5://[user:pass@]host[:port] or http://[user:pass@]host[:port].
+// Credentials are decoded once and passed directly to the proxy handshake.
+#[derive(Clone, PartialEq)]
+pub struct ProxySpec {
+    pub scheme: String,
+    pub user: String,
+    pub pass: String,
+    pub host: String,
+    pub port: u16,
+}
+impl ProxySpec {
+    pub fn destination(&self) -> String {
+        format!("{}://{}:{}", self.scheme, self.host, self.port)
+    }
+}
+impl std::fmt::Debug for ProxySpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}://{}:{}", self.scheme, self.host, self.port)
+    }
+}
+#[cfg(test)]
+impl ProxySpec {
+    pub fn relay_arg(&self) -> String {
+        let mut s = String::from(self.scheme.as_str());
+        s.push_str("://");
+        if !self.user.is_empty() {
+            s.push_str(&encode_userinfo(&self.user));
+            s.push(':');
+            s.push_str(&encode_userinfo(&self.pass));
+            s.push('@');
+        }
+        s.push_str(&self.host);
+        s.push(':');
+        s.push_str(&self.port.to_string());
+        s
+    }
+}
+pub fn default_proxy_port(scheme: &str) -> u16 {
+    if scheme == "http" {
+        8080
+    } else {
+        1080
+    }
+}
+// URI delimiters in credentials must be escaped before splitting the proxy URL.
+fn decode_userinfo(raw: &str, what: &str) -> Result<String> {
+    let s = percent_decode(raw)
+        .with_context(|| format!("Invalid proxy {what}: percent encoding."))?;
+    ensure!(
+        s.len() <= 255 && !s.chars().any(char::is_control),
+        "Invalid proxy {what}."
+    );
+    Ok(s)
+}
+fn percent_decode(raw: &str) -> Result<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .context("Invalid proxy credentials.")?;
+            let byte = u8::from_str_radix(hex, 16)
+                .map_err(|_| anyhow::anyhow!("Invalid proxy credentials."))?;
+            ensure!(byte != 0, "Invalid proxy credentials.");
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| anyhow::anyhow!("Invalid proxy credentials."))
+}
+#[cfg(test)]
+fn encode_userinfo(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if !b.is_ascii_alphanumeric() {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+// Parse the proxy field of a profile. Empty means direct connection.
+pub fn parse_proxy(text: &str) -> Result<Option<ProxySpec>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    ensure!(text.len() <= 2048 && !text.chars().any(|c| c.is_control() || c.is_whitespace()), "Invalid proxy address.");
+    let (scheme, hostpart) = text
+        .split_once("://")
+        .context("Enter the proxy as socks5://host:port or http://host:port.")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let scheme = scheme.as_str();
+    ensure!(
+        matches!(scheme, "socks5" | "http"),
+        "Proxy must be socks5:// or http://."
+    );
+    let (userinfo, pass, hp) = match hostpart.rsplit_once('@') {
+        Some((u, h)) => {
+            ensure!(!u.contains(['@', '/', '?', '#', '\\']) && !u.starts_with(':') && !u.is_empty(), "Invalid proxy credentials.");
+            let (raw_user, raw_pass) = match u.split_once(':') {
+                Some((a, b)) => (a, b),
+                None => (u, ""),
+            };
+            (
+                decode_userinfo(raw_user, "username")?,
+                decode_userinfo(raw_pass, "password")?,
+                h,
+            )
+        }
+        None => (String::new(), String::new(), hostpart),
+    };
+    ensure!(scheme != "http" || !userinfo.contains(':'), "HTTP proxy usernames cannot contain a colon.");
+    // Port split mirrors parse_jump: bracketed IPv6 hosts keep colons intact.
+    let (host, port) = if hp.starts_with('[') {
+        let end = hp.find(']').context("Close the IPv6 bracket in the proxy host.")?;
+        let h = host_token(&hp[..=end])?;
+        let rest = &hp[end + 1..];
+        let p = if rest.is_empty() {
+            default_proxy_port(scheme)
+        } else {
+            port_token(rest.strip_prefix(':').context("Invalid proxy port.")?)?
+        };
+        (h, p)
+    } else if let Some((h, p)) = hp.rsplit_once(':') {
+        (host_token(h)?, port_token(p)?)
+    } else {
+        (host_token(hp)?, default_proxy_port(scheme))
+    };
+    Ok(Some(ProxySpec {
+        scheme: scheme.to_owned(),
+        user: userinfo,
+        pass,
+        host,
+        port,
+    }))
+}
+
 impl Profile {
     pub fn jump(&self) -> Option<(String, String, u16)> {
         parse_jump(&self.options.jump).ok().flatten()
     }
     pub fn jump_endpoint(&self) -> Option<String> {
         let (_, host, port) = self.jump()?;
+        // Bracketed IPv6 literals are only needed around a non-default port, matching
+        // Profile::endpoint() and OpenSSH's known_hosts lookup name.
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
         Some(if port == 22 {
-            host
+            bare.to_owned()
         } else {
-            format!("[{host}]:{port}")
+            format!("[{bare}]:{port}")
         })
     }
     pub fn jump_target(&self) -> Option<String> {
@@ -378,7 +613,7 @@ impl Profile {
         ensure!(
             matches!(
                 self.transport.as_str(),
-                "ssh" | "terminal" | "sftp" | "serial" | "telnet" | "tcp" | "local" | "rdp"
+                "ssh" | "terminal" | "sftp" | "serial" | "telnet" | "tcp" | "local" | "vnc" | "rdp"
             ),
             "Unsupported connection type."
         );
@@ -435,6 +670,12 @@ impl Profile {
             parse_forwards(&o.remote_forwards, false)?;
             parse_forwards(&o.dynamic_forwards, true)?;
             parse_jump(&o.jump)?;
+        }
+        ensure!(!o.proxy_auth || !o.proxy.is_empty(), "A proxy address is required for proxy authentication.");
+        if !o.proxy.is_empty() {
+            ensure!(self.secure(), "A proxy relay applies to SSH and SFTP connections only.");
+            ensure!(o.jump.trim().is_empty(), "Choose either a jump host or a proxy.");
+            parse_proxy(&o.proxy)?;
         }
         if self.transport == "serial" {
             validate_baud(o.baud)?;

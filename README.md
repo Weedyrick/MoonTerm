@@ -11,19 +11,19 @@
 
 MoonTerm is a portable Windows x64 desktop app for people who work across several Linux servers. Open a shell and its SFTP browser together, compare traffic across tabs, or put four terminals side by side. Save the arrangement under a project name and return to it later. Restoring a workspace opens the tabs disconnected.
 
-## Download 1.9.2
+## Download 1.10.0
 
 Sign in to GitHub with access to this private repository. Choose one download.
 
 | Download | What you get |
 | --- | --- |
-| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
-| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/MoonTerm-1.9.2-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
-| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/MoonTerm-1.9.2-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
+| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
+| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/MoonTerm-1.10.0-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
+| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/MoonTerm-1.10.0-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
 
 Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows OpenSSH Client. The optional local AI model and ClamAV engine are separate downloads.
 
-**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.9.2/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
+**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
 
 ![The Connections dashboard comparing two SSH sessions, incoming and outgoing traffic, CPU, memory and disk use](docs/images/fleet.png)
 
@@ -52,6 +52,12 @@ Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows 
 | [Workspace](GUIDE.md#arrange-your-tools) | Choose from 22 themes. Dock, resize, minimize or pop out tools, including the assistant. Switch between named layouts. |
 | [Optional AI](GUIDE.md#use-the-ai-assistant) | **F6** opens local Qwen, a notebook, a web reader and optional hosted Crowbot chat. Review hosted requests before sending. |
 
+## What's new in 1.10.0
+
+- Local VM library with expandable disks, ISO boot and editable hardware profiles.
+- Windows 11 preset with an isolated software TPM 2.0 and Microsoft-enrolled UEFI Secure Boot. See the [setup guide](GUIDE.md#windows-11-guests). Requires QEMU for Windows, Ubuntu WSL2, WSLg and the [guest runtime setup script](Setup-Windows11.ps1). These dependencies are separate from the EXE.
+- VNC desktops in tabs and smoother terminal redraws for rapidly updating tools such as nload.
+
 ## What's new in 1.9.2
 
 - **Sign in inside the terminal.** A session with only a host and port opens a `login as:` and password prompt in the tab, then offers to save the login. Ctrl+V pastes in the terminal.
@@ -76,7 +82,7 @@ Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows 
 2. Save any edits and finish active sessions before closing the older copy. Keep the old EXE as a backup.
 3. Replace the EXE at the same path and reopen it under the same Windows account. This preserves the lookup for a saved Crowbot key. A renamed or moved EXE needs its own key.
 
-The workspace database stays at `%LOCALAPPDATA%\MoonTerm\workspace.sqlite3`. Windows DPAPI protects saved values for the current user. The EXE does not carry your profiles between computers. Imports omit passwords, private key contents and saved trust decisions. [Storage and signing details](GUIDE.md#data-and-signing)
+This installation keeps the executable, WebView profile, temporary files, exports and default downloads under `%LOCALAPPDATA%\MoonTerm`. The workspace database stays at `%LOCALAPPDATA%\MoonTerm\workspace.sqlite3`. Windows DPAPI protects saved values for the current user. The EXE does not carry your profiles between computers. Imports omit passwords, private key contents and saved trust decisions. [Storage and signing details](GUIDE.md#data-and-signing)
 
 ## Build from source
 

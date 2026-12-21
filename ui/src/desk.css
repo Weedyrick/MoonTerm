@@ -504,3 +504,145 @@ body > .menu {
   #tools .tool { width: 30px; padding: 0; gap: 0; font-size: 0; }
   #tools { gap: 2px; }
 }
+@container toolbar (max-width: 590px) {
+  #root header #tools .icon { width: 26px; padding: 0; }
+  #root header .sessionTab { min-width: 125px; padding-left: 6px; gap: 3px; }
+  #root header .sessionTab .truncate { flex: 1; min-width: 0; }
+}
+
+/* Keep the session library usable at the minimum window and sidebar sizes. */
+.startRow button.localBtn {
+  width: auto;
+  padding-inline: 10px;
+}
+.sessions:has(input[type=search]:focus) .profile:has(.searchChoice) {
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.libraryNav button.active {
+  background: var(--tint);
+}
+.sessions .loginLinks {
+  border-top: 1px solid var(--line);
+  padding: 7px 0;
+}
+.sessions .loginLinks button {
+  font-size: 12px;
+  color: var(--soft);
+}
+.sessions .loginLinks button:hover {
+  color: var(--accent);
+}
+.saved .emptySign {
+  transform: none;
+  background: var(--tint);
+  border-radius: 50%;
+}
+.saved .empty {
+  padding: 23px 5px;
+}
+#utilities {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 9px 8px;
+  gap: 2px 3px;
+}
+#utilities button.plain {
+  min-width: 0;
+  gap: 6px;
+  padding: 0 5px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+#utilities button.plain:last-child {
+  grid-column: 1 / -1;
+}
+#utilities button.plain svg {
+  flex: none;
+  width: 15px;
+}
+#utilities button[title='AI assistant']::after {
+  display: none;
+}
+@media (max-height: 660px) {
+  .saved .empty { padding: 10px 4px; gap: 5px; }
+  .saved .emptySign { display: none; }
+  .sessions .loginLinks { padding: 2px 0; }
+  #utilities { padding-block: 5px; }
+}
+button.transport.selected {
+  background: var(--tint);
+  box-shadow: inset 0 -2px var(--accent), inset 0 0 0 1px var(--line);
+}
+body.broadcasting #tools .broadcastBtn {
+  color: var(--gold);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.proxyRoute, .proxyFields, .proxyEndpoint {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.proxyRoute {
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+  container: proxy / inline-size;
+}
+.proxyFields[hidden] { display: none; }
+.proxyFields {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.proxyFields .muted { line-height: 1.5; }
+.proxyEndpoint { grid-template-columns: minmax(0, 1fr) 100px; }
+.proxyRoute input:not([type=checkbox]), .proxyRoute select {
+  min-width: 0;
+  width: 100%;
+  background: var(--panel);
+}
+@container proxy (max-width: 340px) {
+  .proxyEndpoint, .proxyRoute .optionGrid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.vncScreen { position:absolute; inset:0; overflow:hidden; background:#090d13 }
+.vncBar { align-items:center; gap:6px; overflow-x:auto }
+.vncBar button { flex:none; white-space:nowrap; padding:4px 9px; border-radius:6px }
+.vncBar button[aria-pressed=true] { color:#65e4cf; background:#163a3b }
+.vncStatus { padding:0 10px; font-size:12px; white-space:nowrap }
+.vncCredentials { position:absolute; inset:0; background:#060b12d9; display:grid; place-items:center; overflow:auto }
+.vncFields { display:grid; gap:12px; padding:24px; width:min(320px,95%); border:1px solid #394553; border-radius:14px; background:var(--panel) }
+
+#utilities button[title="Virtual machines"] { grid-column:1/-1; color:var(--accent) }
+.drawer:has(.vmHub):not(.customFrame):not([data-dock]) { width:min(630px,94vw) }
+.vmHub { overflow:auto; min-height:0; container-type:inline-size }
+.vmControls { padding:0; margin:0; border:0; min-width:0 }
+.vmContents,.vmCard,.vmGrow,.vmEmpty { display:flex; flex-direction:column; min-width:0 }
+.vmContents { gap:15px }
+.vmHub button { flex:none }
+.vmRow,.vmHero,.vmActions,.vmFacts,.vmPath { display:flex; align-items:center; gap:10px; min-width:0 }
+.vmRow input { flex:1; min-width:0 }
+.vmHero { flex-wrap:wrap; padding:20px 16px; background:linear-gradient(100deg,#102a3aee,#122b3888),url('./horizon.svg') center/cover; border:1px solid #31505f; color:#e8f8ff; border-radius:13px }
+.vmHero > svg,.vmCard .vmRow>svg,.vmEmpty svg,.vmSection { color:var(--accent) }
+.vmGrow { flex:1; gap:5px }
+.vmGrow strong,.vmEmpty strong { font-size:15px }
+.vmGrow span,.vmMedia,.vmHelp,.vmPath,.vmEmpty span,.vmFacts { font-size:12px; color:var(--muted); line-height:1.5 }
+.vmHero .vmGrow span { color:#c1d9e3 }
+.vmEmpty { align-items:center; gap:13px; text-align:center; padding:25px 10%; border:1px dashed var(--edge); border-radius:12px }
+.vmCard { padding:16px; gap:13px; border:1px solid var(--edge); border-radius:12px; background:var(--side) }
+.vmSelected { border-color:var(--accent) }
+.vmState { padding:4px 9px; border-radius:20px; font-size:11px; background:var(--panel); border:1px solid var(--edge) }
+.vmState.live { color:var(--accent) }
+.vmActions,.vmFacts { flex-wrap:wrap; gap:8px }
+.vmActions { justify-content:flex-end }
+.vmPath,.vmError { overflow-wrap:anywhere }
+.vmHelp,.vmError { padding:11px 13px; border-radius:9px; background:var(--side) }
+.vmError { color:#fa868a; margin-bottom:13px; font-size:13px }
+.vmGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:13px }
+.vmGrid .field,.vmGrid select,.vmGrid input { width:100%; min-width:0 }
+.vmSection { font-size:11px; text-transform:uppercase; letter-spacing:1.4px; font-weight:700 }
+@container (max-width:390px) {
+ .vmGrid { grid-template-columns:1fr }
+ .vmHero .vmGrow { flex-basis:70% }
+ .vmActions { justify-content:flex-start }
+}

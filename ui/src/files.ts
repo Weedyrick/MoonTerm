@@ -85,7 +85,9 @@ type Job = {
   total: number
   state: string
   scan?: string
+  error?: string
 }
+const activeJob = (j: Job) => j.state === 'Waiting' || j.state === 'Transferring'
 const jobs: Job[] = []
 const queuePanel = div('jobs')
 export function openTransfers() {
@@ -95,31 +97,33 @@ export function openTransfers() {
 }
 export const transferButton = btn('Transfers', ArrowUpDown, openTransfers, 'tool', 'Transfers')
 export const busyJobs = (session?: string) =>
-  jobs.filter(
-    (j) => (!session || session === j.session) && ['Waiting', 'Transferring'].includes(j.state),
-  ).length
+  jobs.filter((j) => (!session || session === j.session) && activeJob(j)).length
 import { activity } from './activity'
 export function report(e: any) {
   const j = jobs.find((j) => j.id === e.job)
-  if (j && e.kind === 'avStage') {
-    if (['Waiting', 'Transferring'].includes(j.state)) {
-      j.scan = e.message
-      drawJobs()
-    }
+  if (!j) return
+  if (e.kind === 'avStage') {
+    if (!activeJob(j)) return
+    j.scan = e.message
+    drawJobs()
     return
   }
-  if (j) {
+  // Native progress events may arrive after the command has settled.
+  if (e.done < j.done) return
+  const meter = activity(j.session)
+  if (meter) meter.transfer[j.upload ? 'tx' : 'rx'] += e.done - j.done
+  Object.assign(j, { done: e.done, total: e.total, name: e.name })
+  if (activeJob(j)) {
     j.scan = ''
-    const meter = activity(j.session)
-    if (meter) meter.transfer[j.upload ? 'tx' : 'rx'] += Math.max(0, e.done - j.done)
-    Object.assign(j, { done: e.done, total: e.total, name: e.name, state: 'Transferring' })
-    drawJobs()
+    j.state = 'Transferring'
   }
+  drawJobs()
 }
 function drawJobs() {
-  transferButton.classList.toggle('active', !!busyJobs())
+  const pending = busyJobs()
+  transferButton.classList.toggle('active', !!pending)
   transferButton.querySelector('.badge')?.remove()
-  if (busyJobs()) transferButton.append(span('badge', String(busyJobs())))
+  if (pending) transferButton.append(span('badge', String(pending)))
   queuePanel.replaceChildren()
   if (!jobs.length)
     queuePanel.append(
@@ -130,10 +134,26 @@ function drawJobs() {
         span('muted', 'Uploads and downloads appear here.'),
       ),
     )
+  if (jobs.length > pending)
+    queuePanel.append(
+      btn('Clear finished transfers from this list', X, () => {
+        for (let i = jobs.length - 1; i >= 0; i--)
+          if (!activeJob(jobs[i])) jobs.splice(i, 1)
+        drawJobs()
+      }, 'plain', 'Clear finished'),
+    )
   for (const j of jobs) {
     const p = el('progress')
+    p.ariaLabel = (j.upload ? 'Upload ' : 'Download ') + j.name
     p.max = j.total || 1
-    p.value = j.state === 'Complete' ? p.max : j.done
+    if (j.total || !activeJob(j)) p.value = j.state === 'Complete' ? p.max : j.done
+    const detail = j.total ? ' · ' + size(j.done) + ' / ' + size(j.total) : ''
+    const status = div('muted', (j.scan || j.state) + detail)
+    if (j.error) {
+      const error = div('red', j.error)
+      error.style.overflowWrap = 'anywhere'
+      status.append(error)
+    }
     const row = div(
       'job',
       icon(j.upload ? ArrowUpFromLine : ArrowDownToLine),
@@ -141,10 +161,10 @@ function drawJobs() {
         'grow',
         div('truncate', j.name),
         p,
-        div('muted', (j.scan || j.state) + '  ·  ' + size(j.done) + ' / ' + size(j.total)),
+        status,
       ),
     )
-    if (['Waiting', 'Transferring'].includes(j.state))
+    if (activeJob(j))
       row.append(btn('Cancel transfer', X, () => post('cancelTransfer', { job: j.id })))
     queuePanel.append(row)
   }
@@ -153,7 +173,7 @@ export async function transfer(session: string, upload: boolean, path: string, l
   const j: Job = {
     session,
     id: crypto.randomUUID(),
-    name: upload ? 'Upload' : path.split('/').pop()!,
+    name: upload ? local.split(/[\\/]/).pop()! : path.split('/').pop()!,
     upload,
     done: 0,
     total: 0,
@@ -179,8 +199,10 @@ export async function transfer(session: string, upload: boolean, path: string, l
     toast((upload ? 'Uploaded ' : 'Downloaded ') + j.name)
     return true
   } catch (e) {
-    failGuard(j.id, e instanceof Error ? e.message : String(e))
-    j.state = e instanceof Error && e.message === 'Canceled.' ? 'Canceled' : 'Failed'
+    const message = e instanceof Error ? e.message : String(e)
+    failGuard(j.id, message)
+    j.state = message === 'Canceled.' ? 'Canceled' : 'Failed'
+    if (j.state === 'Failed') j.error = message
     throw e
   } finally {
     j.scan = ''
@@ -192,12 +214,15 @@ function symbolic(mode: string) {
   let text = ''
   for (let i = 1; i <= 3; i++) {
     const d = Number(mode[i])
-    text += (d & 4 ? 'r' : '-') + (d & 2 ? 'w' : '-') + (d & 1 ? 'x' : '-')
+    const special = Number(mode[0]) & (8 >> i)
+    const execute = i === 3 ? 't' : 's'
+    text += (d & 4 ? 'r' : '-') + (d & 2 ? 'w' : '-')
+    text += special ? (d & 1 ? execute : execute.toUpperCase()) : d & 1 ? 'x' : '-'
   }
   return text
 }
 function fileIcon(e: Entry) {
-  const ext = e.name.split('.').pop()?.toLowerCase() || ''
+  const ext = e.name.lastIndexOf('.') > 0 ? e.name.split('.').pop()!.toLowerCase() : ''
   if (e.type === 'dir') return span('folder', icon(Folder))
   if (e.type === 'link') return span('violet', icon(Link))
   if (/^(png|jpg|jpeg|gif|webp|ico|svg)$/.test(ext)) return span('violet', icon(FileImage))
@@ -225,7 +250,14 @@ export class Files {
   async download(path: string) {
     if (!this.localFolder) throw new Error('Select a local folder first.')
     const name = path.split('/').pop()!
-    if (name.includes('\\') || name.includes(':')) throw new Error('Invalid Windows filename.')
+    if (
+      name.includes('\\') ||
+      name.includes(':') ||
+      /[<>"|?*]/.test(name) ||
+      /[. ]$/.test(name) ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *($|\.)/i.test(name)
+    )
+      throw new Error('Unsafe Windows filename. Rename it before downloading.')
     const local = this.localFolder.replace(/\\$/, '') + '\\' + name
     if (
       (await confirmAction(
@@ -255,7 +287,7 @@ export class Files {
       )) &&
       (await transfer(this.id, true, folder, local))
     )
-      await this.load()
+      await this.refreshFolder(folder)
   }
   private path = field('text', 'Remote folder')
   private typeFilter = el('select', 'entryType')
@@ -283,6 +315,21 @@ export class Files {
     if (!this.loading && this.history[next]) return this.load(this.history[next], undefined, next)
   }
   private by: 'name' | 'size' | 'modified' = 'name'
+  private sort: HTMLButtonElement = btn('Sort files', ChevronsUpDown, () => {
+    const choice = (by: Files['by'], label: string, pic: typeof FileText) =>
+      item(
+        this.by === by ? label + (this.reverse ? ' ↓' : ' ↑') : label,
+        this.by === by ? Check : pic,
+        () => {
+          this.reverse = by === this.by ? !this.reverse : by !== 'name'
+          this.by = by
+          this.list.scrollTop = 0
+          this.render()
+        },
+      )
+    menu(this.sort, choice('name', 'Name', FileText), choice('size', 'Size', File),
+      choice('modified', 'Modified', History))
+  })
   private bookmarksButton = btn('Folder bookmarks and history', Bookmark, () => this.places())
   async places() {
     const p = activity(this.id)?.profile
@@ -384,10 +431,14 @@ export class Files {
     this.filter.title = 'Filter files (Ctrl+F)'
     this.path.spellcheck = false
     this.path.onkeydown = (e) => {
-      if (e.key === 'Enter') run(() => this.load(this.path.value))
+      if (e.key === 'Enter') {
+        const path = this.path.value
+        run(() => this.withAccess(path, this.entries.find(e => this.full(e) === path), () => this.load(path)))
+      }
       if (e.key === 'Escape') this.path.value = this.folder
     }
     this.typeFilter.ariaLabel = 'Filter by entry type'
+    this.typeFilter.title = 'All includes every file type. Use the eye to include hidden names.'
     for (const [value, label] of Object.entries({
       '': 'All',
       dir: 'Folders',
@@ -405,8 +456,7 @@ export class Files {
     this.filter.onkeydown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        this.filter.value = this.typeFilter.value = ''
-        filterChanged()
+        this.clearFilters()
       }
     }
     this.path.onblur = () => (this.path.value = this.folder)
@@ -421,25 +471,12 @@ export class Files {
       btn('New folder', FolderPlus, () => this.create(true)),
       btn('Choose local file', ArrowUpFromLine, () => this.showLocal()),
     )
-    const order = (by: 'name' | 'size' | 'modified') => {
-      this.reverse = by === this.by ? !this.reverse : by !== 'name'
-      this.by = by
-      this.render()
-    }
-    const sort = btn('Sort files', ChevronsUpDown, () =>
-      menu(
-        sort,
-        item('Name', FileText, () => order('name')),
-        item('Size', File, () => order('size')),
-        item('Modified', History, () => order('modified')),
-      ),
-    )
     const controls = div(
       'fileFilter',
       div('inputIcon', icon(Search, 15), this.filter),
       this.typeFilter,
       this.showHidden,
-      sort,
+      this.sort,
     )
     this.node.append(
       head,
@@ -455,11 +492,23 @@ export class Files {
     return call<T>(op, { session: this.id, path, ...extra })
   }
   private async create(folder: boolean) {
+    const parent = this.folder
+    if (!parent || this.loading) throw new Error('Open a remote folder first.')
     const name = await promptName(folder ? 'New folder' : 'New text file')
     if (!name) return
-    const path = await this.op(folder ? 'mkdir' : 'create', this.folder, { name })
-    await this.load()
+    const path = await this.op(folder ? 'mkdir' : 'create', parent, { name })
+    await this.refreshFolder(parent)
     if (!folder) await this.open(path, true)
+  }
+  private refreshFolder(folder: string) {
+    // A completed operation must not supersede a newer navigation request.
+    if (!this.loading && this.folder === folder) return this.load()
+  }
+  private clearFilters() {
+    this.filter.value = this.typeFilter.value = ''
+    this.list.scrollTop = 0
+    this.render()
+    this.filter.focus()
   }
   viewState() {
     return {
@@ -516,7 +565,7 @@ export class Files {
       this.folder = result.path
       this.recent = [this.folder, ...this.recent.filter((x) => x !== this.folder)].slice(0, 12)
       this.path.value = this.folder
-      this.path.title = this.folder
+      this.path.title = this.folder + ' (Ctrl+L)'
       this.entries = result.entries
       this.selected = this.entries.find((e) => e.name === this.selected?.name)
       this.render()
@@ -545,6 +594,11 @@ export class Files {
     this.showHidden.classList.toggle('active', this.hidden)
     this.showHidden.replaceChildren(icon(this.hidden ? Eye : EyeOff))
     this.showHidden.title = this.hidden ? 'Hide hidden files' : 'Show hidden files'
+    this.showHidden.ariaLabel = this.showHidden.title
+    this.showHidden.setAttribute('aria-pressed', String(this.hidden))
+    this.sort.title = 'Sort files by ' + this.by + (this.reverse ? ' ↓' : ' ↑')
+    this.sort.ariaLabel = this.sort.title
+    if (!this.folder) return
     const type = this.typeFilter.value
     this.typeFilter.classList.toggle('filtered', !!type)
     const sorted = this.entries
@@ -563,19 +617,28 @@ export class Files {
       )
     if (this.selected && !sorted.includes(this.selected)) this.selected = undefined
     const bytes = sorted.reduce((sum, e) => sum + (e.type === 'file' ? e.size : 0), 0)
-    this.count.textContent =
-      sorted.length + (sorted.length === 1 ? ' item' : ' items') + ' · ' + size(bytes)
+    const total = this.entries.length
+    this.count.textContent = (sorted.length === total
+      ? total + (total === 1 ? ' item' : ' items')
+      : sorted.length + ' of ' + total) + ' · ' + size(bytes)
     this.count.title = 'Total size of visible regular files'
     const previousScroll = this.list.scrollTop
     this.list.replaceChildren()
-    if (!sorted.length)
-      this.list.append(
-        div(
-          'empty',
-          icon(FolderOpen, 26),
-          span('muted', match || type ? 'No matches' : 'No visible files'),
-        ),
+    if (!sorted.length) {
+      const filtered = match || type
+      const empty = div(
+        'empty',
+        icon(filtered ? Search : FolderOpen, 26),
+        el('b', '', filtered ? 'No matches' : total ? 'All items are hidden' : 'Empty folder'),
       )
+      if (filtered)
+        empty.append(btn('Clear filters', X, () => this.clearFilters(), 'secondary', 'Clear filters'))
+      else if (total)
+        empty.append(btn('Show hidden files', Eye, () => this.setHidden(true), 'secondary', 'Show hidden files'))
+      else
+        empty.append(btn('Choose a local file to upload', ArrowUpFromLine, () => this.showLocal(), 'secondary', 'Choose local file'))
+      this.list.append(empty)
+    }
     let offset = 0
     const batch = () => {
       this.list.append(...sorted.slice(offset, offset + 300).map((entry) => this.row(entry)))
@@ -629,7 +692,9 @@ export class Files {
       '\n' +
       new Date(e.modified).toLocaleString()
     node.onclick = select
-    node.ondblclick = launch
+    node.ondblclick = (event) => {
+      if (!more.contains(event.target as Node)) launch()
+    }
     node.onkeydown = (event) => {
       if (event.target !== node) return
       if (event.key === 'Enter') {
@@ -675,9 +740,83 @@ export class Files {
     return pathJoin(this.folder, e.name)
   }
   private async launch(e: Entry, edit: boolean) {
-    if (e.type === 'dir' || e.type === 'link') return this.load(this.full(e))
+    const path = this.full(e)
+    if (e.type === 'dir' || e.type === 'link')
+      return this.withAccess(path, e, () => this.load(path))
     if (e.type !== 'file') throw new Error('Only regular files can be viewed.')
-    await this.open(this.full(e), edit)
+    await this.withAccess(path, e, () => this.open(path, edit))
+  }
+  private denied(error: unknown) {
+    return /permission denied|access denied|operation not permitted|permissiondenied/i.test(String(error))
+  }
+  private async withAccess(path: string, entry: Entry | undefined, open: () => Promise<void>) {
+    const parent = this.folder
+    let changed = false
+    while (!this.disposed && this.folder === parent) {
+      try {
+        await open()
+        return
+      } catch (error) {
+        if (!this.denied(error)) throw error
+        if (this.disposed || this.folder !== parent) return
+      }
+      const generation = this.generation
+      const current = () => !this.disposed && this.generation === generation && this.folder === parent
+      const folder = entry?.type !== 'file'
+      const bits = entry ? parseInt(entry.mode, 8) : 0
+      const next = (bits | (folder ? 0o500 : 0o400)).toString(8).padStart(4, '0')
+      const canChange = !changed && entry && ['file', 'dir'].includes(entry.type) &&
+        /^[0-7]{4}$/.test(entry.mode) && next !== entry.mode
+      const body = this.accessDetails(path, entry, folder ? 'list and enter this folder' : 'read this file')
+      if (canChange && entry) {
+        body.append(
+          el('p', '', folder ? 'Add read and enter permissions for the folder owner?' : 'Add read permission for the file owner?'),
+          el('code', 'block', entry.mode + ' → ' + next + '   ' + symbolic(next)),
+          el('p', 'muted', 'Only the owner bits on this item change. Group, others and contents stay unchanged. The server must authorize the change.'),
+        )
+      } else {
+        body.append(el('p', 'muted', 'Ask the owner to check this path and its parent folders, then retry.'))
+      }
+      const approved = await panel('Access denied', body, canChange ? 'Apply and retry' : 'Retry')
+      if (!approved || !current()) return
+      if (canChange && entry) {
+        if (!(await this.applyMode(path, entry, next)) || !current()) return
+        changed = true
+        await this.refreshFolder(parent)
+        if (this.disposed || this.folder !== parent || this.loading) return
+        entry = this.entries.find(e => this.full(e) === path)
+        if (!entry) return
+      }
+    }
+  }
+  private accessDetails(path: string, entry: Entry | undefined, request: string) {
+    const profile = activity(this.id)?.profile
+    const account = profile ? readable(profile) : 'the current SFTP account'
+    const body = div('dialogBody',
+      el('strong', '', account),
+      el('code', 'block', path),
+      el('p', '', 'The server denied access. Showing hidden files only changes what appears in the list.'),
+    )
+    if (entry) body.append(span('muted', 'Owner ' + (entry.uid ?? 'unknown') +
+      '   ·   Group ' + (entry.gid ?? 'unknown') + '   ·   Mode ' + entry.mode))
+    body.append(btn('Copy access request', Copy, () => copy(
+      'Please review access for ' + account + ' to ' + request + ': ' + path +
+      '. Please check the parent folders as well.', 'Access request copied'),
+      'secondary', 'Copy access request'))
+    return body
+  }
+  private async applyMode(path: string, entry: Entry, next: string) {
+    if (this.disposed) return false
+    try {
+      await this.op('chmod', path, { previous: entry.mode, mode: next, type: entry.type, uid: entry.uid, gid: entry.gid })
+      toast('Permissions updated')
+      return true
+    } catch (error) {
+      if (!this.denied(error)) throw error
+      if (!this.disposed) await panel('Permission change refused',
+        this.accessDetails(path, entry, 'review permissions on this item'), 'Done', false, { cancel: '' })
+      return false
+    }
   }
   private actions(e: Entry, anchor: HTMLElement | MouseEvent) {
     const path = this.full(e)
@@ -737,15 +876,17 @@ export class Files {
     )
   }
   private async rename(e: Entry) {
+    const parent = this.folder
     const path = this.full(e)
     if (this.inUse(path))
       throw new Error('Close the open file tabs under this path before renaming it.')
     const name = await promptName('Rename', e.name, 'Rename')
     if (!name || name === e.name) return
     await this.op('rename', path, { name })
-    await this.load()
+    await this.refreshFolder(parent)
   }
   private async remove(e: Entry) {
+    const parent = this.folder
     const path = this.full(e)
     if (this.inUse(path))
       throw new Error('Close the open file tabs under this path before deleting it.')
@@ -759,9 +900,10 @@ export class Files {
     )
       return
     await this.op('delete', path)
-    await this.load()
+    await this.refreshFolder(parent)
   }
   private async permissions(e: Entry) {
+    const parent = this.folder
     const path = this.full(e)
     const grid = div('perm', span('', ''), span('', 'Read'), span('', 'Write'), span('', 'Execute'))
     const boxes: HTMLInputElement[] = []
@@ -774,7 +916,7 @@ export class Files {
       const valid = /^[0-7]{3}$/.test(mode.value)
       const bits = parseInt(mode.value, 8)
       boxes.forEach((box, i) => (box.checked = valid && !!(bits & (256 >> i))))
-      summary.textContent = valid ? symbolic('0' + mode.value) : 'Use digits 0–7'
+      summary.textContent = valid ? symbolic(e.mode[0] + mode.value) : 'Use digits 0–7'
     }
     for (const label of ['Owner', 'Group', 'Others']) {
       grid.append(el('b', '', label))
@@ -824,8 +966,6 @@ export class Files {
       ))
     )
       return
-    await this.op('chmod', path, { previous: e.mode, mode: next })
-    toast('Permissions updated')
-    await this.load()
+    if (await this.applyMode(path, e, next)) await this.refreshFolder(parent)
   }
 }

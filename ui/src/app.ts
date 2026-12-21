@@ -9,6 +9,7 @@ import {
   baudInput,
 } from './connections'
 import { Activity, onActivity, pct, speed, graphSettings, signal, age } from './activity'
+import { virtualMachines } from './vm'
 import { assistant, aiProgress } from './assistant'
 import { Sparkles, Minus, AppWindow, PanelsTopLeft as WorkspaceIcon } from 'lucide'
 import {
@@ -139,14 +140,14 @@ let prefs: Prefs,
 type LoginMode = NonNullable<LinkOptions['loginMode']>
 function opening(p: Profile) {
   const mode = p.options?.loginMode
-  if (mode === 'review' || mode === 'ask' || (p.user === 'root' && p.auth === 'interactive'))
-    return 'prompt'
-  if (mode === 'auto' && p.user === 'root' && p.auth !== 'interactive') return 'connect'
+  if (mode === 'review' || mode === 'ask' || p.auth === 'interactive') return 'prompt'
+  if (mode === 'auto' && p.user) return 'connect'
+  if (secure(kind(p)) && p.auth !== 'agent' && prefs.savedOpen === 'connect') return 'prompt'
   return prefs.savedOpen
 }
 let passwordIds = new Set<string>()
 let vault = { protected: false, unlocked: true }
-let broadcastInput = false
+let broadcastSessions = new Set<string>()
 let lastActivity = Date.now()
 async function refreshVault() {
   try {
@@ -156,17 +157,40 @@ async function refreshVault() {
   }
   return vault
 }
+function visibleTerminals() {
+  return tabs.filter(t => !t.minimized && !t.page.hidden && t.session &&
+    t.remote?.connected && t.remote.viewingTerminal && t.remote.canType)
+}
+function setBroadcast(targets: Tab[]) {
+  broadcastSessions = new Set(targets.map(t => t.session))
+  const on = targets.length > 0
+  document.body.classList.toggle('broadcasting', on)
+  const button = $('.broadcastBtn')
+  button.ariaPressed = String(on)
+  button.title = button.ariaLabel = on
+    ? 'Stop broadcasting to ' + targets.length + ' terminals'
+    : 'Broadcast typing to the other tiled tabs'
+  toast(on ? 'Broadcasting to ' + targets.length + ' terminals' : 'Broadcast off')
+}
 function toggleBroadcast() {
-  broadcastInput = !broadcastInput
-  document.body.classList.toggle('broadcasting', broadcastInput)
-  toast(broadcastInput ? 'Broadcasting typing to the other tiled tabs' : 'Broadcast off')
+  if (broadcastSessions.size) return setBroadcast([])
+  const targets = visibleTerminals()
+  if (targets.length < 2 || !targets.includes(active))
+    return toast('Open two connected terminals in split view to broadcast.')
+  setBroadcast(targets)
+}
+function checkBroadcast() {
+  if (!broadcastSessions.size) return
+  const targets = visibleTerminals()
+  if (fleetOpen() || targets.length !== broadcastSessions.size ||
+      targets.some(t => !broadcastSessions.has(t.session))) setBroadcast([])
+  else return targets
 }
 function broadcastTo(from: Tab, text: string) {
-  if (!broadcastInput || !text) return
-  for (const t of grid) {
-    if (t === from || !t.remote?.connected || !t.session) continue
-    post('input', { session: t.session, text })
-  }
+  if (!text || from !== active) return
+  const targets = checkBroadcast()
+  if (!targets?.includes(from)) return
+  for (const t of targets) if (t !== from) t.remote?.sendTyped(text)
 }
 async function typeSavedPasswordFor(tab: Tab) {
   if (!tab.remote?.connected || !tab.session) return
@@ -189,6 +213,11 @@ async function typeSavedPasswordFor(tab: Tab) {
   } catch (e) {
     fail(e)
   }
+}
+function sameRoute(a: Profile, b: Profile) {
+  return (a.options?.proxy || '') === (b.options?.proxy || '') &&
+    !!a.options?.proxyAuth === !!b.options?.proxyAuth &&
+    (a.options?.jump || '') === (b.options?.jump || '')
 }
 function hasPassword(p: Profile) {
   return (
@@ -762,10 +791,10 @@ class Tab {
   readonly remember = check('Remember on this PC', false)
   private loginMode: LoginMode = 'inherit'
   private editedMode = false
-  private rootButton = btn('Use root', ShieldCheck, () => this.useRoot(), 'rootUser', 'Root')
-  private automaticRoot = check('Automatic root login', false)
+  accountEdited = false
+  private automaticLogin = check('Automatic login', false)
   private rootNote = span('rootNote', '')
-  private rootPane = div('rootPane', this.automaticRoot.node, this.rootNote)
+  private rootPane = div('rootPane', this.automaticLogin.node, this.rootNote)
   readonly savedBadge = span('savedBadge', icon(ShieldCheck, 14), 'Password saved')
   readonly forget = btn(
     'Forget password',
@@ -887,11 +916,15 @@ class Tab {
     this.keyField.append(labeled('Private key file', control(KeyRound, this.key, browse)))
     this.auth.ariaLabel = 'Authentication'
     this.auth.onchange = () => {
+      this.accountEdited = true
+      this.loginMode = 'ask'
+      this.editedMode = false
+      this.loginRejected = false
       this.setAuth((['agent', 'key', 'password', 'interactive'] as const)[this.auth.selectedIndex])
     }
-    this.automaticRoot.box.ariaLabel = 'Automatic root login'
-    this.automaticRoot.box.onchange = () => {
-      this.loginMode = this.automaticRoot.box.checked ? 'auto' : 'ask'
+    this.automaticLogin.box.ariaLabel = 'Automatic login'
+    this.automaticLogin.box.onchange = () => {
+      this.loginMode = this.automaticLogin.box.checked ? 'auto' : 'ask'
       this.editedMode = true
       if (!hasPassword(this.profile)) this.remember.box.checked = false
       this.syncPassword()
@@ -913,7 +946,8 @@ class Tab {
           this.secret.value = ''
           this.showSecret(false)
         }
-        this.loginMode = 'inherit'
+        if (field === this.user) this.accountEdited = true
+        this.loginMode = 'ask'
         this.editedMode = false
         this.loginRejected = false
         this.syncPassword()
@@ -935,7 +969,7 @@ class Tab {
         div('hostGrid', labeled('Host', control(Globe, this.host)), labeled('Port', this.port)),
         div(
           'formGrid',
-          labeled('Username', control(UserRound, this.user, this.rootButton)),
+          labeled('Username', control(UserRound, this.user)),
           div('field', span('label', 'Authentication'), this.auth),
         ),
         credentials,
@@ -1095,6 +1129,7 @@ class Tab {
   }
   loginRejected = false
   fill(p: Profile) {
+    this.accountEdited = false
     this.loginRejected = false
     this.name = p.name
     this.title.textContent = p.name || 'New connection'
@@ -1122,6 +1157,7 @@ class Tab {
   }
   showLogin() {
     const p = this.profile
+    if (p.options?.proxyAuth) return this.showDetails()
     this.loginHost.textContent = readable({ ...p, user: '' })
     this.loginBar.hidden = false
     this.form.classList.add('signInCard')
@@ -1142,25 +1178,8 @@ class Tab {
     this.reveal.title = show ? 'Hide secret' : 'Show secret'
     this.reveal.ariaLabel = this.reveal.title
   }
-  useRoot() {
-    const existing = profiles.find((p) => p.id === this.profileId)
-    if (existing?.user && existing.user !== 'root') {
-      setupRoot(existing)
-      return
-    }
-    this.connection.parseAddress()
-    this.user.value = 'root'
-    this.secret.value = ''
-    this.loginRejected = false
-    this.loginMode = 'ask'
-    this.editedMode = false
-    this.error.hidden = true
-    this.setAuth(this.method === 'key' ? 'key' : 'password')
-    if (!this.host.value) this.host.focus()
-    else this.focusLogin()
-  }
   setAuth(method: Profile['auth']) {
-    if (method === 'interactive' && this.loginMode === 'auto') {
+    if (method !== this.method && this.loginMode === 'auto') {
       this.loginMode = 'ask'
       this.editedMode = false
     }
@@ -1180,7 +1199,7 @@ class Tab {
             '',
             method === 'agent'
               ? prefs.limitAgent
-                ? 'Use a default or configured OpenSSH identity.'
+                ? 'Uses configured or default SSH keys. For a password, select Password above.'
                 : 'Use your SSH agent or default OpenSSH identity.'
               : 'Sign in through the terminal. Use Retry SFTP separately with a configured key.',
           ),
@@ -1213,9 +1232,8 @@ class Tab {
   }
   syncPassword(savedChange = false) {
     const p = this.profile
-    const root = p.user === 'root' && secure(kind(p))
-    this.rootPane.hidden = !root
-    this.rootButton.hidden = root
+    const account = !!p.user && secure(kind(p))
+    this.rootPane.hidden = !account
     const stored = hasPassword(p)
     if (savedChange && !this.remote && !this.connecting && !this.editedMode && !this.secret.value) {
       const saved = profiles.find(
@@ -1234,36 +1252,22 @@ class Tab {
       this.loginMode = 'ask'
     const interactive =
       this.method === 'interactive' || (this.method === 'key' && !!this.secret.value)
-    const checked =
-      !interactive &&
-      root &&
-      (this.loginMode === 'auto' ||
-        (this.loginMode === 'inherit' &&
-          prefs.savedOpen === 'connect' &&
-          profiles.some(
-            (old) =>
-              old.id === p.id &&
-              old.user === 'root' &&
-              old.auth === p.auth &&
-              old.host === p.host &&
-              old.port === p.port,
-          ) &&
-          (p.auth !== 'password' || stored)))
-    this.automaticRoot.box.checked = checked
-    this.automaticRoot.box.disabled = this.connecting || interactive
+    const checked = !interactive && account && this.loginMode === 'auto'
+    this.automaticLogin.box.checked = checked
+    this.automaticLogin.box.disabled = this.connecting || interactive
     this.rootPane.classList.toggle('enabled', checked)
-    if (root) {
+    if (account) {
       this.rootNote.textContent = interactive
         ? 'Interactive sign-ins and key passphrases need your input.'
         : checked
           ? this.method === 'password' && !stored
             ? kind(p) === 'terminal'
               ? 'Saves the password for this Windows account after host-key approval, before terminal sign-in.'
-              : 'After sign-in, encrypt the password for this Windows account. Click this saved session to connect as root.'
-            : 'Click this saved session to sign in as root. Restoring a workspace stays disconnected.'
+              : 'After sign-in, save the encrypted password for ' + p.user + ' on this PC.'
+            : 'Open this saved session to sign in as ' + p.user + '.'
           : this.loginMode === 'review'
             ? 'Paused after an unsuccessful connection. Check the account and sign-in method before enabling again.'
-            : 'Enable to sign in as root when you open this saved session. Applies to this host only.'
+            : 'Sign in as ' + p.user + ' when you open this saved session.'
     }
     this.passwordTools.hidden = this.method !== 'password'
     this.tabPassword.hidden = !!this.secret.value || !['ssh', 'terminal'].includes(kind(p))
@@ -1284,12 +1288,15 @@ class Tab {
       (this.remember.box.checked ||
         (this.loginMode === 'auto' &&
           this.editedMode &&
-          this.user.value.trim() === 'root' &&
+          !!this.user.value.trim() &&
           !hasPassword(this.profile))) &&
       !!this.secret.value
     )
   }
   get profile(): Profile {
+    return this.buildProfile(false)
+  }
+  private buildProfile(connecting: boolean): Profile {
     const host = this.host.value.trim().replace(/^\[(.+)\]$/, '$1')
     const p = this.connection.profile({
       host,
@@ -1299,13 +1306,13 @@ class Tab {
       user: this.user.value.trim(),
       auth: this.method,
       key: this.method === 'key' ? this.key.value : '',
-    })
+    }, connecting)
     if (p.options)
       p.options.loginMode = !secure(kind(p))
         ? 'inherit'
         : this.loginMode === 'review'
           ? 'review'
-          : p.user === 'root'
+          : p.user
             ? p.auth === 'interactive' || (p.auth === 'key' && !!this.secret.value)
               ? 'ask'
               : this.loginMode
@@ -1315,6 +1322,10 @@ class Tab {
   valid(connecting = false) {
     this.error.hidden = true
     this.connection.parseAddress()
+    if (!this.connection.validateProxy(connecting)) {
+      if (this.showingLogin) this.showDetails()
+      return false
+    }
     if (!this.form.reportValidity()) return false
     if (!secure(this.connection.transport)) return true
     if (!this.user.value.trim()) {
@@ -1322,9 +1333,10 @@ class Tab {
         ['ssh', 'terminal'].includes(this.connection.transport) &&
         (this.method === 'password' ||
           this.method === 'interactive' ||
-          (this.method === 'agent' && !this.key.value))
+          (!connecting && this.method === 'agent' && !this.key.value))
       if (!loginInTerminal) {
-        this.problem('Enter a username.')
+        this.problem('Enter a username for the selected authentication method.')
+        this.user.focus()
         return false
       }
     }
@@ -1413,6 +1425,7 @@ class Tab {
       p.auth !== current.auth ||
       p.host !== current.host ||
       p.port !== current.port ||
+      !sameRoute(p, current) ||
       kind(p) !== kind(current) ||
       p.options?.loginMode !== current.options?.loginMode ||
       p.key !== current.key
@@ -1445,6 +1458,7 @@ class Tab {
       this.remember.box.checked = false
     }
     await syncLogins()
+    this.accountEdited = false
     this.connection.mark(profile)
     this.loginMode = profile.options?.loginMode ?? 'inherit'
     this.editedMode = false
@@ -1454,8 +1468,8 @@ class Tab {
     this.render()
     switchList(false)
     toast(
-      this.loginMode === 'auto' && profile.user === 'root'
-        ? 'Automatic root login saved for ' + profile.host
+      this.loginMode === 'auto' && profile.user
+        ? 'Automatic login saved for ' + readable(profile)
         : remember
           ? 'Session and password saved for this Windows account'
           : 'Session saved',
@@ -1503,6 +1517,7 @@ class Tab {
       this.fingerprint,
       async () => this.remote?.recover(),
       () => this.reconnect(),
+      () => this.buildProfile(true),
     )
   }
   phase(label: string) {
@@ -1518,6 +1533,7 @@ class Tab {
     const profile = this.profile
     const needsEntry =
       edit ||
+      profile.options?.proxyAuth ||
       this.needsSecret ||
       (profile.auth === 'password' && !hasPassword(profile)) ||
       profile.auth === 'interactive' ||
@@ -1544,11 +1560,19 @@ class Tab {
     const saved = profiles.find((p) => p.id === profile.id)
     if (prompt) tab.showLogin()
     else if (edit) tab.showDetails()
-    else if (tab.loginRejected || opening(saved ?? profile) === 'prompt') {
-      if (saved && saved.options?.loginMode !== profile.options?.loginMode) tab.fill(saved)
+    else if (tab.loginRejected || (saved && opening(saved) === 'prompt') ||
+             profile.options?.loginMode === 'review' || profile.auth === 'interactive') {
+      if (saved && !tab.accountEdited && saved.user === profile.user && saved.auth === profile.auth &&
+          saved.options?.loginMode !== profile.options?.loginMode) {
+        tab.loginMode = saved.options?.loginMode ?? 'inherit'
+      }
+      tab.syncPassword()
       tab.showLogin()
-    } else if (!needsEntry) await tab.start(!!saved && secure(kind(profile)))
-    else if (tab.method === 'password' || tab.needsSecret) tab.secret.focus()
+    } else if (!needsEntry) {
+      const unchanged = saved && saved.user === profile.user && saved.auth === profile.auth &&
+        saved.host === profile.host && saved.port === profile.port && sameRoute(saved, profile)
+      await tab.start(!!unchanged && secure(kind(profile)))
+    } else if (tab.method === 'password' || tab.needsSecret) tab.secret.focus()
   }
   ended(reason: string, review: boolean) {
     logEvent('security', 'Session ended: ' + reason, this.profile, !review)
@@ -1618,7 +1642,7 @@ class Tab {
         500,
       )
     }
-    this.form.querySelectorAll('input,button,select').forEach((n) => {
+    this.form.querySelectorAll('input,button,select,textarea').forEach((n) => {
       ;(n as HTMLButtonElement).disabled = value
     })
     if (!value) this.syncPassword()
@@ -1649,21 +1673,24 @@ class Tab {
     this.busy(false)
   }
   private verdict?: (ok: boolean) => void
-  private async check(session: string) {
-    const probe = await call<{ pin: Pin; old: Pin; endpoint: string; state: string }>('probe', {
+  private async check(session: string, profile: Profile) {
+    const probe = await call<{
+      pin: Pin; old?: Pin; endpoint: string; state: string
+      jump?: { endpoint: string; pin: Pin; old?: Pin }; jumpState: string
+    }>('probe', {
       session,
-      profile: this.profile,
+      profile,
     })
     if (session !== this.session) {
       post('disconnect', { session })
       return false
     }
-    if (probe.state === 'trusted') {
+    if (probe.state === 'trusted' && (!probe.jump || probe.jumpState === 'trusted')) {
       this.events.record('Host key matched')
       logEvent('access', 'Host key matched', this.profile)
       return true
     }
-    const changed = probe.state === 'changed'
+    const changed = probe.state === 'changed' || probe.jumpState === 'changed'
     if (changed) {
       this.events.record('Host key mismatch. Sign-in stopped.', true)
       logEvent('security', 'Host key changed. Sign-in stopped.', this.profile, false)
@@ -1687,8 +1714,10 @@ class Tab {
       ),
       div(
         changed ? 'formGrid' : '',
-        ...(changed ? [row('Previous', probe.old)] : []),
+        ...(probe.state === 'changed' && probe.old ? [row('Previous', probe.old)] : []),
         row('Received', probe.pin),
+        ...(probe.jumpState === 'changed' && probe.jump?.old ? [row('Previous jump host', probe.jump.old)] : []),
+        ...(probe.jump ? [row('Jump host ' + probe.jump.endpoint, probe.jump.pin)] : []),
       ),
     )
     this.error.replaceChildren(content)
@@ -1732,10 +1761,10 @@ class Tab {
         ? (profile.options?.startCommand || '').trim()
         : ''
     const remember = this.wantsSave
-    const rootSetup = profile.user === 'root' && secure(kind(profile)) && this.editedMode
-    const saving = remember || rootSetup
+    const loginSetup = !!profile.user && secure(kind(profile)) && this.editedMode
+    const saving = remember || loginSetup
     if (saving) {
-      if (rootSetup && !profile.name) profile.name = readable(profile)
+      if (loginSetup && !profile.name) profile.name = readable(profile)
       if (!profile.name && !(await nameSession(profile, remember))) return
       if (!(await this.approveLoginChange(profile))) return
       if (!this.matchesDraft(profile, remember)) return
@@ -1753,7 +1782,8 @@ class Tab {
     )
     try {
       const transport = this.connection.transport
-      if ((secure(transport) && !(await this.check(session))) || session !== this.session) {
+      const networkProfile = this.buildProfile(true)
+      if ((secure(transport) && !(await this.check(session, networkProfile))) || session !== this.session) {
         post('disconnect', { session })
         return
       }
@@ -1770,7 +1800,7 @@ class Tab {
       this.needsSecret = !!this.secret.value
       const rememberAfterSignIn = deferSave && remember ? this.secret.value : ''
       const promise = call<{ home: string; fileError: string }>('connect', {
-        profile: this.profile,
+        profile: networkProfile,
         session,
         verified: true,
         tabPassword,
@@ -1830,7 +1860,11 @@ class Tab {
           }
           this.syncPassword()
         }
-        this.problem(message)
+        if (profile.auth === 'agent' && message.includes('SSH sign-in was refused')) {
+          this.problem('No SSH key was accepted for ' + readable(profile) +
+            '. Select Password to type a password, or Private key to choose a key file.' +
+            (message.includes('Automatic sign-in paused') ? ' Automatic sign-in paused.' : ''))
+        } else this.problem(message)
       }
     } finally {
       if (this.session === session || !this.session) this.busy(false)
@@ -1867,7 +1901,7 @@ class Tab {
     if (this.remote) return
     this.fingerprint = fingerprint
     this.events.record(
-      this.connection.transport === 'sftp' ? 'File session opened' : 'Terminal opened',
+      this.connection.transport === 'sftp' ? 'File session opened' : this.connection.transport === 'vnc' ? 'VNC session opened' : 'Terminal opened',
     )
     logEvent('access', 'Connected', this.profile)
     this.setup.remove()
@@ -1932,13 +1966,6 @@ class Tab {
   }
   private async submit() {
     if (this.connecting || this.remote) return
-    if (
-      ['ssh', 'terminal'].includes(this.connection.transport) &&
-      !this.user.value.trim() &&
-      this.method === 'agent' &&
-      !this.key.value
-    )
-      this.setAuth('password')
     if (this.terminalLoginAvailable()) return this.terminalLogin()
     return this.start()
   }
@@ -2188,7 +2215,7 @@ function duplicate(tab: Tab) {
     ...p,
     id: crypto.randomUUID(),
     options: p.options
-      ? { ...p.options, loginMode: p.user === 'root' ? 'ask' : 'inherit' }
+      ? { ...p.options, loginMode: p.user ? 'ask' : 'inherit' }
       : undefined,
   })
 }
@@ -2299,50 +2326,6 @@ async function closeTab(tab: Tab) {
     else noTabs()
   }
 }
-// Root setup edits a nameless login in place, or uses a separate profile for a second account.
-function setupRoot(p: Profile) {
-  if (!secure(kind(p))) return
-  const separate = !!p.user && p.user !== 'root'
-  const prior = separate
-    ? profiles.find(
-        (old) =>
-          old.user === 'root' &&
-          old.host === p.host &&
-          old.port === p.port &&
-          kind(old) === kind(p),
-      )
-    : p
-  const base = prior ?? p
-  const existing = prior?.user === 'root'
-  const draft: Profile = {
-    ...base,
-    id: prior?.id ?? crypto.randomUUID(),
-    name: prior?.name ?? p.name.slice(0, 90) + ' · root',
-    user: 'root',
-    auth: existing ? base.auth : prior?.auth === 'key' ? 'key' : 'password',
-    key: prior?.auth === 'key' ? prior.key : '',
-    options: base.options
-      ? { ...base.options, loginMode: existing ? base.options.loginMode : 'ask' }
-      : undefined,
-  }
-  const pending = tabs.find(
-    (t) =>
-      t.showingLogin &&
-      !t.remote &&
-      t.profileId === draft.id &&
-      t.profile.user === 'root' &&
-      t.profile.host === p.host &&
-      t.profile.port === p.port,
-  )
-  if (pending) {
-    select(pending)
-    pending.focusLogin()
-    return
-  }
-  const tab = newTab(draft)
-  tab.showLogin()
-  if (!prior) toast('Created a separate root draft. Your existing login is unchanged.')
-}
 async function askOnOpen(p: Profile) {
   if (!p.options) return
   profiles = await call('askLogin', { profile: p })
@@ -2359,13 +2342,23 @@ async function openSaved(id: string, action: 'open' | 'new' | 'edit' | 'prompt' 
   const canReuse = action === 'open' && ssh && behavior !== 'edit'
   let prompt: Tab | undefined
   if (canReuse) {
+    // A changed username or sign-in method belongs to this draft, even when
+    // it no longer matches the account stored under the same profile ID.
+    const draft = tabs.find(t => t.profileId === id && t.accountEdited && !t.remote &&
+      !t.connecting && t.profile.host === p.host && t.profile.port === p.port && sameRoute(t.profile, p))
+    if (draft) {
+      select(draft)
+      draft.focusLogin()
+      return
+    }
     const matching = tabs.filter((t) => {
       if (t.profileId !== id) return false
       const current = t.profile
+      if (!sameRoute(current, p)) return false
       if (
         t.showingLogin &&
         !t.remote &&
-        (!p.user || t.loginRejected) &&
+        (!p.user || t.loginRejected || (behavior !== 'connect' && current.user === p.user)) &&
         current.host.toLowerCase() === p.host.toLowerCase() &&
         current.port === p.port &&
         kind(current) === kind(p)
@@ -2410,6 +2403,7 @@ async function openSaved(id: string, action: 'open' | 'new' | 'edit' | 'prompt' 
     !active.user.value &&
     !active.secret.value &&
     !active.key.value &&
+    !active.profile.options?.proxy &&
     !active.name
   const tab = prompt ?? (reuseBlank ? active : newTab(p))
   if (!prompt && reuseBlank) {
@@ -2417,9 +2411,10 @@ async function openSaved(id: string, action: 'open' | 'new' | 'edit' | 'prompt' 
     select(tab)
   }
   if (!ssh || behavior === 'edit') return
-  if (!prompt && !p.user.trim() && p.auth === 'agent' && !p.key) tab.setAuth('password')
+  if (!prompt && behavior !== 'connect' && p.options?.loginMode !== 'auto' && p.auth !== 'agent')
+    tab.setAuth('agent')
   tab.showLogin()
-  if (behavior !== 'connect' || !p.user.trim()) return
+  if (p.options?.proxyAuth || behavior !== 'connect' || !p.user.trim()) return
   if (p.auth === 'password' && !hasPassword(p)) return
   if (p.auth === 'key' && (!p.key || /\.ppk$/i.test(p.key))) {
     tab.valid(true)
@@ -2535,19 +2530,16 @@ function savedList() {
             ? 'Clear the star filter to see all sessions.'
             : q
               ? 'Try a different search.'
-              : 'Find sessions saved in another app, or create a new one.',
+              : 'Save a connection to keep it here.',
         ),
         ...(q || pinnedOnly
-          ? []
-          : [
-              btn(
-                'Find and import sessions',
-                FolderInput,
-                migrate,
-                'small emptyImport',
-                'Import sessions',
-              ),
-            ]),
+          ? [btn('Clear filters', X, () => {
+              pinnedOnly = false
+              search.value = ''
+              savedList()
+              search.focus()
+            }, 'small emptyImport', 'Clear filters')]
+          : []),
       ),
     )
   }
@@ -2605,9 +2597,8 @@ function savedList() {
           ...(secure(kind(profile))
             ? [
                 item('Show sign-in', LockKeyhole, () => openSaved(profile.id, 'prompt')),
-                item('Set up root login', ShieldCheck, () => setupRoot(profile)),
-                ...(profile.user === 'root' && opening(profile) === 'connect'
-                  ? [item('Ask before root login', UserRound, () => askOnOpen(profile))]
+                ...(profile.user && opening(profile) === 'connect'
+                  ? [item('Ask before login', UserRound, () => askOnOpen(profile))]
                   : []),
                 item('Edit connection', Settings2, () => openSaved(profile.id, 'edit')),
                 item('Edit login', KeyRound, () => savedLogins(profile.id)),
@@ -2619,7 +2610,7 @@ function savedList() {
               id: crypto.randomUUID(),
               name: profile.name + ' copy',
               options: profile.options
-                ? { ...profile.options, loginMode: profile.user === 'root' ? 'ask' : 'inherit' }
+                ? { ...profile.options, loginMode: profile.user ? 'ask' : 'inherit' }
                 : undefined,
             }),
           ),
@@ -2668,12 +2659,12 @@ function savedList() {
         paused.title = 'Automatic login paused after a refusal'
         row.querySelector('button')!.append(paused)
       } else if (
-        profile.user === 'root' &&
+        profile.user &&
         profile.options?.loginMode === 'auto' &&
         (profile.auth !== 'password' || hasPassword(profile))
       ) {
         const mark = span('rootState', 'Auto')
-        mark.title = 'Automatic root login on click'
+        mark.title = 'Automatic login on click'
         row.querySelector('button')!.append(mark)
       }
       if (hasPassword(profile)) {
@@ -2701,6 +2692,8 @@ function refreshList() {
 }
 function side() {
   const t = active
+  if (!t) return
+  checkBroadcast()
   const switches = $('#sides')
   switches.replaceChildren()
   const displayFiles =
@@ -2738,6 +2731,7 @@ function side() {
 }
 function status() {
   if (!active) return
+  checkBroadcast()
   refreshList()
   const count = tabs.filter((t) => t.remote?.connected).length
   const remote = active.remote
@@ -2783,16 +2777,16 @@ function status() {
       span('spacer'),
       span('liveRate mono'),
       span('divider'),
-      span('', t === 'sftp' ? 'SFTP' : 'UTF-8'),
+      span('', t === 'sftp' ? 'SFTP' : t === 'vnc' ? 'VNC' : 'UTF-8'),
       span('divider'),
-      span('mono', t === 'sftp' ? count + ' live' : remote.term.cols + ' × ' + remote.term.rows),
+      span('mono', t === 'sftp' ? count + ' live' : t === 'vnc' ? 'Desktop' : remote.term.cols + ' × ' + remote.term.rows),
     )
     rate()
   } else {
     footer.append(
       span('row', icon(Network, 14), count + ' active ' + (count === 1 ? 'session' : 'sessions')),
       span('spacer'),
-      span('', 'MoonTerm 1.9.2'),
+      span('', 'MoonTerm 1.10.0'),
     )
   }
 }
@@ -3277,6 +3271,7 @@ function commands() {
     })
   add('New session', () => newTab(), 'Action', 'Ctrl+Shift+N')
   add('AI assistant · local Qwen, Crowbot, web reader and notebook', assistant, 'AI', 'F6')
+  add('Virtual machines · create from ISO', virtualMachines, 'Local')
   add('This PC · local traffic, apps, adapters and specs', togglePC, 'Monitor', 'F7')
   add('Connections and live traffic', toggleFleet, 'Monitor', 'F8')
   add('Rename tab', () => active.rename())
@@ -3420,28 +3415,46 @@ function init() {
     'primary new',
     'New session',
   )
-  search.oninput = savedList
+  let highlighted: HTMLButtonElement | undefined
+  search.oninput = () => {
+    highlighted = undefined
+    savedList()
+  }
   search.onkeydown = (e) => {
+    if (e.isComposing) return
+    const choices = Array.from(saved.querySelectorAll<HTMLButtonElement>('.profileBtn'))
+      .filter(button => button.getClientRects().length)
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (!choices.length) return
+      const i = highlighted ? choices.indexOf(highlighted) : -1
+      highlighted?.classList.remove('searchChoice')
+      const next = e.key === 'ArrowDown' ? i + 1 : i < 0 ? choices.length - 1 : i - 1
+      highlighted = choices[(next + choices.length) % choices.length]
+      highlighted.classList.add('searchChoice')
+      highlighted.scrollIntoView({ block: 'nearest' })
+    }
     if (e.key === 'Escape') {
       search.value = ''
       savedList()
     }
     if (e.key === 'Enter' && !e.isComposing && !e.repeat) {
       e.preventDefault()
-      saved.querySelector<HTMLButtonElement>('.profileBtn')?.click()
+      const choice = highlighted && choices.includes(highlighted) ? highlighted : choices[0]
+      choice?.click()
     }
   }
   library.append(tally)
   opened.append(tabCount)
-  const imp = btn('Import saved connections', FolderInput, migrate, 'secondary importBtn')
   const addMenu = btn(
     'Start a local shell tab',
     ConsoleIcon,
     () => newTab().connection.choose('local'),
     'secondary localBtn',
+    'Local',
   )
   sidebar.append(
-    div('startRow', create, imp, addMenu),
+    div('startRow', create, addMenu),
     div('inputIcon', icon(Search, 16), search, pinFilter),
     div('libraryNav', library, opened),
     saved,
@@ -3479,7 +3492,7 @@ function init() {
     btn('Connections (F8)', Pulse, toggleFleet, 'tool fleetToggle', 'Connections'),
     bar,
     splitMenu,
-    btn('Broadcast typing to the other tiled tabs', Radio, toggleBroadcast, 'icon broadcastBtn', 'Broadcast'),
+    btn('Broadcast typing to the other tiled tabs', Radio, toggleBroadcast, 'icon broadcastBtn'),
     btn('Workspace layouts', LayoutTemplate, workspaces, 'icon workspaceBtn'),
     btn('Show only focused panel or tab', AppWindow, () => toolWindow(), 'icon popWindowBtn'),
     transferButton,
@@ -3487,17 +3500,19 @@ function init() {
     btn('Settings', Gear, settings),
   )
   $('#utilities').append(
-    item('ClamAV & file checks', ShieldPlus, () => openSafety()),
+    item('Virtual machines', Monitor, virtualMachines),
+    btn('ClamAV & file checks', ShieldPlus, () => openSafety(), 'plain avLaunch', 'ClamAV'),
     item('Themes', Palette, gallery),
     item('Snippets', Braces, () => (snippets.length ? commands() : snippet())),
     item('Host keys', ShieldCheck, hostKeys),
     item('Security log', History, securityLog),
-    item('Vault and backup', LockKeyhole, vaultPanel),
-    item('Keyboard shortcuts', Keyboard, help),
+    btn('Vault and backup', LockKeyhole, vaultPanel, 'plain', 'Vault'),
+    btn('Keyboard shortcuts', Keyboard, help, 'plain', 'Shortcuts'),
     item('AI assistant', Sparkles, assistant),
     item('Settings', Gear, settings),
   )
-  document.querySelector('#utilities button')?.classList.add('avLaunch')
+
+  $('.broadcastBtn').ariaPressed = 'false'
   const resizer = $('#resizer')
   resizer.onpointerdown = (e) => {
     resizer.setPointerCapture(e.pointerId)
@@ -3516,6 +3531,7 @@ function init() {
   window.addEventListener(
     'keydown',
     (e) => {
+      if (e.target instanceof Element && e.target.closest('.vncScreen,.vncCredentials')) return
       if (
         e.ctrlKey &&
         e.key.toLowerCase() === 'r' &&
