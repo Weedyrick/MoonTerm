@@ -646,3 +646,5 @@ body.broadcasting #tools .broadcastBtn {
  .vmHero .vmGrow { flex-basis:70% }
  .vmActions { justify-content:flex-start }
 }
+
+.vmHub .vmDestructive,.vmHub .vmEphemeral { color:#ff998d; border-color:#964849 }

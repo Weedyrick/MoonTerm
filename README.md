@@ -11,19 +11,19 @@
 
 MoonTerm is a portable Windows x64 desktop app for people who work across several Linux servers. Open a shell and its SFTP browser together, compare traffic across tabs, or put four terminals side by side. Save the arrangement under a project name and return to it later. Restoring a workspace opens the tabs disconnected.
 
-## Download 1.10.0
+## Download 1.10.1
 
 Sign in to GitHub with access to this private repository. Choose one download.
 
 | Download | What you get |
 | --- | --- |
-| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
-| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/MoonTerm-1.10.0-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
-| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/MoonTerm-1.10.0-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
+| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.1/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
+| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.1/MoonTerm-1.10.1-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
+| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.1/MoonTerm-1.10.1-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
 
 Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows OpenSSH Client. The optional local AI model and ClamAV engine are separate downloads.
 
-**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.0/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
+**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.1/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
 
 ![The Connections dashboard comparing two SSH sessions, incoming and outgoing traffic, CPU, memory and disk use](docs/images/fleet.png)
 
@@ -51,6 +51,13 @@ Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows 
 | [Sessions](GUIDE.md#import-saved-profiles) | Review imports from MobaXterm, PuTTY, KiTTY, WinSCP and OpenSSH. Search portable folders, resolve duplicates and edit groups in bulk. |
 | [Workspace](GUIDE.md#arrange-your-tools) | Choose from 22 themes. Dock, resize, minimize or pop out tools, including the assistant. Switch between named layouts. |
 | [Optional AI](GUIDE.md#use-the-ai-assistant) | **F6** opens local Qwen, a notebook, a web reader and optional hosted Crowbot chat. Review hosted requests before sending. |
+
+## What's new in 1.10.1
+
+- New VMs keep an encrypted disk by default. The current Windows account protects the keys. Existing unencrypted disks stay unchanged.
+- Choose **Disposable** to remove a VM when it stops. **Kill** forces an immediate stop. **Destroy** removes a stopped VM and its local files after confirmation. Keep backups and ISO files outside the guest folder.
+- Reopen MoonTerm to manage running guests within the same Windows session. MoonTerm does not save RAM snapshots.
+- Windows 11 guest cards show the active accelerator. If needed, run `./Setup-Windows11.ps1 -EnableKvm` in PowerShell to grant and test KVM access for the default Ubuntu user.
 
 ## What's new in 1.10.0
 

@@ -11,8 +11,11 @@ import {
   Cpu,
   HardDrive,
   ChevronLeft,
+  Trash2,
+  CircleStop,
+  LockKeyhole,
 } from 'lucide'
-import { btn, call, div, el, icon, labeled, panel, size, span, toast } from './common'
+import { btn, call, confirmAction, div, el, icon, labeled, panel, size, span, toast } from './common'
 
 type Config = {
   name: string
@@ -24,8 +27,18 @@ type Config = {
   uefi: boolean
   network: boolean
   fast: boolean
+  disposable: boolean
+  encrypted?: boolean
 }
-type VM = { id: string; config: Config; running: boolean; control: boolean; missing: boolean; size: number }
+type VM = {
+  accel?: string
+  id: string
+  config: Config
+  running: boolean
+  control: boolean
+  missing: boolean
+  size: number
+}
 type Library = {
   items: VM[]
   root: string
@@ -146,7 +159,7 @@ export async function virtualMachines() {
           ),
           span(
             'vmState' + (vm.running ? ' live' : ''),
-            vm.missing ? 'Disk missing' : vm.running ? 'Running / in use' : 'Off',
+            vm.running ? 'Running · ' + (vm.accel || 'in use') : vm.missing ? 'Unavailable' : 'Off',
           ),
         ),
         div(
@@ -156,23 +169,82 @@ export async function virtualMachines() {
           icon(HardDrive, 15),
           m.disk + ' GiB disk · ' + size(vm.size) + ' file',
         ),
+        div(
+          'vmFacts',
+          icon(LockKeyhole, 15),
+          m.encrypted ? 'Encrypted disk' : 'Legacy disk · unencrypted',
+          span(
+            m.disposable ? 'vmEphemeral' : '',
+            m.disposable ? 'Disposable · erased on stop' : 'Persistent · disk only',
+          ),
+        ),
         actions,
       )
+      if (vm.accel === 'Software' && m.os === 'Windows 11' && m.fast)
+        card.insertBefore(
+          div(
+            'vmHelp',
+            'KVM is unavailable for this Ubuntu account. Run Setup-Windows11.ps1 -EnableKvm and restart the guest.',
+          ),
+          actions,
+        )
       const iso = span('truncate vmMedia', m.iso)
       iso.title = m.iso
       card.insertBefore(iso, actions)
       const action = async (op: string) => {
+        const name = '“' + m.name + '”'
+        if (
+          op === 'destroy' &&
+          !(await confirmAction(
+            'Destroy ' + name + '?',
+            'Permanently remove this VM’s disk, keys, firmware, TPM state and local files. The original ISO and external backups stay intact. This cannot be undone.',
+            'Destroy permanently',
+            true,
+          ))
+        )
+          return
+        if (
+          op === 'kill' &&
+          !(await confirmAction(
+            'Kill ' + name + '?',
+            m.disposable
+              ? 'This immediately stops the guest and destroys the disposable VM.'
+              : 'Unsaved work will be lost. The disk may need repair on the next boot.',
+            'Kill now',
+            true,
+          ))
+        )
+          return
+        if (
+          m.disposable &&
+          op === 'shutdown' &&
+          !(await confirmAction(
+            'Shut down ' + name + '?',
+            'This disposable VM will be erased when the guest stops.',
+            'Shut down and erase',
+            true,
+          ))
+        )
+          return
         selected = vm.id
-        await request(op, { id: vm.id })
+        await request(op, { id: vm.id, confirm: op === 'kill' || op === 'destroy' ? vm.id : undefined })
         toast(
           op === 'shutdown'
-            ? 'Power button pressed. The guest may ask you to confirm shutdown.'
-            : 'VM opened in a separate window.',
+            ? 'Power button pressed. Confirm inside the guest if asked.'
+            : op === 'destroy'
+              ? 'VM directory removed.'
+              : op === 'kill'
+                ? 'Guest stopped.'
+                : 'VM opened in a separate window.',
         )
         await refresh()
       }
       if (vm.running) {
-        if (vm.control) actions.append(button('Shut down', Power, () => action('shutdown')))
+        if (vm.control)
+          actions.append(
+            button('Shut down', Power, () => action('shutdown')),
+            button('Kill', CircleStop, () => action('kill')),
+          )
         else actions.append(span('', 'Shut down from the guest window.'))
       } else {
         if (!vm.missing)
@@ -180,8 +252,12 @@ export async function virtualMachines() {
             button('Boot ISO', Disc3, () => action('install'), true),
             button('Start from disk', Play, () => action('start')),
           )
-        actions.append(btn('Edit machine', Settings2, () => edit(vm), 'secondary', 'Edit'))
+        if (!vm.missing) actions.append(btn('Edit machine', Settings2, () => edit(vm), 'secondary', 'Edit'))
+        actions.append(button('Destroy', Trash2, () => action('destroy')))
       }
+      actions
+        .querySelectorAll('button[title=Kill],button[title=Destroy]')
+        .forEach((b) => b.classList.add('vmDestructive'))
       content.append(card)
     }
     content.append(
@@ -271,6 +347,19 @@ export async function virtualMachines() {
     const uefi = choice(old?.uefi ?? true, 'UEFI', 'Legacy BIOS'),
       network = choice(old?.network ?? true, 'NAT · shared internet', 'Offline'),
       fast = choice(old?.fast ?? true, 'Windows hypervisor', 'Software · slower')
+    const retention = choice(!old?.disposable, 'Keep encrypted disk', 'Disposable · erase on stop')
+    if (old && !old.encrypted) retention.options[0].text = 'Keep legacy disk'
+    retention.disabled = !!old
+    const explanation = div('vmHelp')
+    const explain = () => {
+      const disposable = retention.value === 'no'
+      explanation.classList.toggle('vmEphemeral', disposable)
+      explanation.textContent = disposable
+        ? 'After the first successful boot, stopping or closing the guest destroys its disk, keys and configuration. No RAM snapshot is kept.'
+        : 'Keeps the disk after shutdown and sign-out. Closing MoonTerm leaves the guest running during this Windows session. RAM is never saved by MoonTerm.'
+    }
+    retention.onchange = explain
+    explain()
     notes()
     const submit = button(
       old ? 'Save changes' : 'Create machine',
@@ -287,7 +376,19 @@ export async function virtualMachines() {
           uefi: uefi.value === 'yes',
           network: network.value === 'yes',
           fast: fast.value === 'yes',
+          disposable: retention.value === 'no',
         }
+        if (
+          !old &&
+          config.disposable &&
+          !(await confirmAction(
+            'Create a disposable VM?',
+            'All guest files will be erased when this virtual machine stops.',
+            'Create disposable VM',
+            true,
+          ))
+        )
+          return
         const result = await request(old ? 'edit' : 'create', { config, id: vm?.id })
         selected = vm?.id || result
         await refresh()
@@ -314,6 +415,8 @@ export async function virtualMachines() {
         labeled('Acceleration', fast),
         labeled('Network', network),
       ),
+      labeled('Storage after shutdown', retention),
+      explanation,
       div(
         'vmHelp',
         'Up to ' +

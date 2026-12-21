@@ -15,6 +15,7 @@ mod store;
 mod telnet;
 mod windows;
 mod vm;
+mod vm_storage;
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -532,6 +533,7 @@ fn main() {
         return;
     }
     store::prepare_local_storage().expect("Could not prepare the local MoonTerm folder");
+    if vm::host_entry() { return; }
     tauri::Builder::default()
         .setup(|app| {
             let config = &app.config().app.windows[0];

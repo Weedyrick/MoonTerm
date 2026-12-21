@@ -1,4 +1,4 @@
-# MoonTerm 1.10.0 user guide
+# MoonTerm 1.10.1 user guide
 
 Extract the Windows x64 ZIP and open **MoonTerm.exe**. Keep the included **WebView2Loader.dll** beside it. MoonTerm uses the Microsoft Edge WebView2 Runtime and the Windows OpenSSH Client tools for SSH and SFTP. Session data stays in your Windows profile.
 
@@ -8,17 +8,26 @@ Extract the Windows x64 ZIP and open **MoonTerm.exe**. Keep the included **WebVi
 2. Choose **Create VM**, select Ubuntu, Windows, CachyOS, Other Linux or Other OS, and give the machine a name. Browse to a trusted x86-64 installation ISO on this PC. MoonTerm uses the original ISO read-only. The presets supply hardware defaults and do not download an OS.
 3. Adjust memory, cores and maximum disk capacity. UEFI is the default. Choose Legacy BIOS for older installers. Leave NAT enabled for outbound internet access or choose Offline. If hardware acceleration fails, edit the powered-off VM and choose Software.
 4. Choose **Create machine** then **Boot ISO**. In the guest window, install to the new virtual disk. The installer is first in the boot order for one boot. Use **Start from disk** for normal starts after installation.
-5. Shut down from inside the guest. The **Shut down** button sends a power button request. The guest can ignore it or ask for confirmation. After reopening MoonTerm, use the existing guest window to shut down a running machine.
+5. Shut down from inside the guest. The **Shut down** button sends a power button request. The guest can ignore it or ask for confirmation. The VM controller stays open when the main app closes. Reopen MoonTerm under the same Windows account to reconnect to its controls.
+
+### Storage and removal
+
+- **Keep encrypted disk** is the default for new machines. The disk and installed OS persist across shutdowns and Windows sign-outs. Windows sign-out can terminate running processes. Save work and shut down the guest first. MoonTerm starts the next session from disk and does not create guest RAM snapshots.
+- **Disposable** applies only when creating a VM. After the first successful launch MoonTerm removes the saved disk key. Stopping the guest triggers deletion of its files. An interrupted cleanup is retried on the next library refresh when the disk is idle. Do not use disposable mode for work you need to keep.
+- **Kill** asks QEMU to exit immediately without a guest shutdown. Unsaved work can be lost and the disk may require repair. Only use it when a normal shutdown fails. A disposable VM is destroyed when it stops.
+- **Destroy** is available for a stopped machine and requires confirmation. It removes the local account-protected key, virtual disk, configuration, TPM, firmware and logs in the VM folder. Keep installation media outside that folder. External files, backups, snapshots and copies on other devices are outside its scope. This does not sanitize physical storage. MoonTerm cannot prevent the host from paging memory or creating system dumps.
+
+New virtual disks use QCOW2 with LUKS encryption. Windows DPAPI protects the per-machine keys and configuration for the current Windows account. New Windows 11 guests also encrypt their software TPM state. UEFI variables and diagnostic logs are separate files. Anyone with access to your unlocked account may be able to launch your VM. Older unencrypted disks are labeled **Legacy disk** and remain unchanged. These keys are separate from the MoonTerm connection vault. Backups require the original Windows DPAPI profile and the complete powered-off VM directory.
 
 ### Windows 11 guests
 
 Choose **Windows 11** for a dedicated TPM 2.0 emulator and UEFI Secure Boot with Microsoft certificates. The default is 4 cores, 8192 MiB and a 96 GiB expandable disk. Use a signed Windows 11 x64 ISO. Click inside the guest and press a key when the installer prompts you to boot from DVD. The separate **Windows** preset retains the native QEMU settings for older installations.
 
-For a new host, install QEMU for Windows under Program Files, then set up an Ubuntu 26.04 WSL2 distribution named Ubuntu with WSLg. Run **Setup-Windows11.ps1** once from PowerShell. It extracts Ubuntu packages from the configured APT indexes to %LOCALAPPDATA%\MoonTerm\Runtime\Win11. The script needs working package indexes, internet access and a Windows drive mounted under WSL. The local development PC already has these files. Auto acceleration selects KVM when the Ubuntu user can access /dev/kvm. Software emulation is much slower and may take time to display firmware. Leave room in the WSL memory limit for the guest and QEMU.
+For a new host, install QEMU for Windows under Program Files, then set up an Ubuntu 26.04 WSL2 distribution named Ubuntu with WSLg. Run **Setup-Windows11.ps1** once from PowerShell. It extracts Ubuntu packages from the configured APT indexes to %LOCALAPPDATA%\MoonTerm\Runtime\Win11. The script needs working package indexes, internet access and a Windows drive mounted under WSL. To permit the current non-root Ubuntu account to use hardware acceleration, run `./Setup-Windows11.ps1 -EnableKvm` in PowerShell. It checks /dev/kvm, adds only the default Ubuntu user to the kvm group if needed, and tests creation of a KVM VM. It does not change other accounts or enable nested virtualization. Restart the guest with **Auto** and look for **Running · KVM** on its card. Auto acceleration selects KVM when the Ubuntu user can access /dev/kvm. Software emulation is much slower and may take time to display firmware. Leave room in the WSL memory limit for the guest and QEMU.
 
 The Windows 11 guest runs in a WSLg window. Security state is local to each VM in secure-vars.fd and the tpm subfolder. Back up the whole powered-off VM folder and keep the BitLocker recovery key separately. Do not discard or share TPM state. Switching an existing guest to a new firmware profile can prevent booting or trigger BitLocker recovery. Prefer a new VM. MoonTerm checks the TPM connection at launch. A complete Windows installation has not been validated.
 
-MoonTerm stores each VM under **%LOCALAPPDATA%\MoonTerm\Virtual Machines**. Its folder contains machine.json, disk.qcow2, a boot log and, for UEFI machines, firmware.fd. Disk files grow on demand. Check free space on the host before installing. To back up a VM, shut it down completely and copy its entire folder. VM disks are separate from connection backups and are not encrypted by the MoonTerm vault.
+MoonTerm stores each VM under **%LOCALAPPDATA%\MoonTerm\Virtual Machines**. Its folder contains machine.json, disk.qcow2, a boot log and, for UEFI machines, firmware.fd. Disk files grow on demand. Check free space on the host before installing. To back up a VM, shut it down completely and copy its entire folder. Retain storage.dpapi with any persistent VM backup.
 
 The local installation uses QEMU for Windows in **%LOCALAPPDATA%\MoonTerm\Runtime\QEMU**. A separate installation under **%ProgramFiles%\qemu** is also detected. QEMU and its firmware files are required in addition to MoonTerm.exe.
 

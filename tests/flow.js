@@ -43,6 +43,57 @@ void (async()=>{
  }
  const report=async result=>fx('finish',{result:result+'\n'+log.join('\n')})
  try{
+   if(fixture.vmLifecycle){
+     const vm=(action,args={})=>invoke('vm',{action,...args})
+     const config={name:'Lifecycle guest',os:'Windows 11',iso:fixture.iso,cores:2,ram:4096,disk:64,network:false,uefi:true,fast:true}
+     const memory=async()=>{
+       for(let i=0;i<35;i++){
+         if((await vm('list')).available>4650)return
+         await sleep(1000)
+       }
+       throw Error('Not enough available host memory for 4 GiB guest')
+     }
+     if(fixture.vmLifecycle==='start'){
+       await memory()
+       const id=await vm('create',{config})
+       await vm('install',{id})
+       const current=(await vm('list')).items[0]
+       if(!current.running||!current.control||!current.config.encrypted)throw Error('Missing running guest')
+       await step('Started '+current.accel+' '+id)
+     }else{
+       await click('Virtual machines')
+       const current=(await vm('list')).items[0]
+       if(!current.control||!current.running)throw Error('Lost control after app exit')
+       const id=current.id
+       let rejected=false
+       try{await vm('destroy',{id,confirm:id})}catch{rejected=true}
+       if(!rejected)throw Error('Live destruction allowed')
+       await click('Kill')
+       await click('Kill now')
+       await wait(()=>button('Start from disk'),'kill',20000)
+       await step('Reconnected after relaunch and killed only the guest')
+       await memory()
+       await click('Start from disk')
+       await wait(()=>button('Kill')||find('.vmError'),'encrypted restart',45000)
+       if(find('.vmError'))throw Error(find('.vmError').textContent)
+       await click('Kill')
+       await click('Kill now')
+       await wait(()=>button('Destroy'),'restart stop',20000)
+       await click('Destroy')
+       await click('Destroy permanently')
+       await wait(()=>!find('.vmCard'),'destroyed')
+       await step('Encrypted restart and manual destroy')
+       await memory()
+       const disposable=await vm('create',{config:{...config,disposable:true}})
+       await vm('install',{id:disposable})
+       await vm('kill',{id:disposable,confirm:disposable})
+       await sleep(1000)
+       if((await vm('list')).items.length)throw Error('Disposable state remains')
+       await step('Disposable cleanup')
+     }
+     await report('PASS')
+     return
+   }
    if(fixture.vmRun){
      await click('Virtual machines')
      await click('Create VM')
