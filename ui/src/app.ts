@@ -11,7 +11,7 @@ import {
 import { Activity, onActivity, pct, speed, graphSettings, signal, age } from './activity'
 import { virtualMachines } from './vm'
 import { assistant, aiProgress } from './assistant'
-import { Sparkles, Minus, AppWindow, PanelsTopLeft as WorkspaceIcon } from 'lucide'
+import { Cloud, Sparkles, Minus, AppWindow, PanelsTopLeft as WorkspaceIcon } from 'lucide'
 import {
   setupPanels,
   flushPanels,
@@ -118,6 +118,7 @@ import {
 import { Remote } from './remote'
 import { ConnectionLog } from './details'
 import { importProfiles } from './imports'
+import { closeZapx, zapx } from './zapx'
 import { setupDividers, refreshDividers, balance, proportions } from './dividers'
 import {
   FolderInput,
@@ -134,6 +135,9 @@ import { Palette, ShieldPlus } from 'lucide'
 import { setTheme, themeNames, themeGallery, systemTheme } from './themes'
 import { transferButton, openTransfers, busyJobs, report, configureBookmarks } from './files'
 import { openSafety, configureScanner, safetyEvent, runningChecks, runningSetup } from './safety'
+import { version } from '../package.json'
+
+document.querySelector<HTMLElement>('.brand')!.dataset.version = version
 
 let prefs: Prefs,
   profiles: Profile[] = []
@@ -295,6 +299,9 @@ function switchList(open: boolean) {
 }
 async function importList() {
   showImports(await importProfiles(prefs, profiles))
+}
+function openZapx() {
+  return zapx(prefs, profile => newTab(profile))
 }
 async function migrate() {
   showImports(await migrateProfiles(prefs, profiles))
@@ -493,6 +500,7 @@ async function vaultPanel() {
     LockKeyhole,
     async () => {
       await call('vaultLock')
+      closeZapx()
       await refreshVault()
       await syncLogins()
       drawState()
@@ -2786,7 +2794,7 @@ function status() {
     footer.append(
       span('row', icon(Network, 14), count + ' active ' + (count === 1 ? 'session' : 'sessions')),
       span('spacer'),
-      span('', 'MoonTerm 1.10.1'),
+      span('', `MoonTerm ${version}`),
     )
   }
 }
@@ -2948,6 +2956,7 @@ function unsplit() {
   select(active)
 }
 const panelOpeners: Record<string, () => unknown> = {
+  zapxHub: openZapx,
   aiHub: assistant,
   migrationHub: migrate,
   loginHub: () => savedLogins(),
@@ -3270,6 +3279,7 @@ function commands() {
       key,
     })
   add('New session', () => newTab(), 'Action', 'Ctrl+Shift+N')
+  add('ZapX servers · VPS, dedicated and games', openZapx, 'Connect')
   add('AI assistant · local Qwen, Crowbot, web reader and notebook', assistant, 'AI', 'F6')
   add('Virtual machines · create from ISO', virtualMachines, 'Local')
   add('This PC · local traffic, apps, adapters and specs', togglePC, 'Monitor', 'F7')
@@ -3455,6 +3465,7 @@ function init() {
   )
   sidebar.append(
     div('startRow', create, addMenu),
+    btn('Browse ZapX servers', Cloud, openZapx, 'zapxOpen', 'ZapX servers'),
     div('inputIcon', icon(Search, 16), search, pinFilter),
     div('libraryNav', library, opened),
     saved,
@@ -3689,6 +3700,7 @@ function init() {
     if (!vault.protected || !vault.unlocked) return
     if (prefs.vaultLockMinutes > 0 && Date.now() - lastActivity > prefs.vaultLockMinutes * 60000) {
       await call('vaultLock').catch(() => {})
+      closeZapx()
       await refreshVault()
       await syncLogins()
       toast('Vault locked after inactivity')

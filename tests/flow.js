@@ -1,8 +1,8 @@
 void (async()=>{
  // The test window can briefly receive focus while Windows moves the WebView.
- // Keep physical typing out of fixture fields, terminal input and test captures.
+ // Keep physical typing and clicks out of fixture fields and test captures.
  // The driver dispatches synthetic events. Native window controls still work.
- for(const name of ['keydown','keypress','beforeinput','paste']){
+ for(const name of ['keydown','keypress','beforeinput','paste','pointerdown','mousedown','click','dblclick']){
    window.addEventListener(name,e=>{
      if(!e.isTrusted||e.altKey||e.metaKey)return
      e.preventDefault()
@@ -43,6 +43,33 @@ void (async()=>{
  }
  const report=async result=>fx('finish',{result:result+'\n'+log.join('\n')})
  try{
+   if(fixture.zapxRun){
+     await click('ZapX servers')
+     const token=await wait(()=>find('.zapxHub input[type=password]'),'ZapX key')
+     type(token,'zapx_test_only')
+     await click('Test key')
+     await wait(()=>find('.zapxHub [role=status]')?.textContent.includes('verified'),'key verification')
+     if(token.value)throw Error('Key field was not cleared')
+     type(token,'zapx_test_only')
+     await click('Load servers')
+     await click('Manage Demo server')
+     await wait(()=>document.querySelectorAll('.zapxChart').length===4,'graphs')
+     await click('Restart')
+     await click('Cancel')
+     if(find('.zapxConfirm button'))throw Error('Confirmation still open')
+     for(const action of ['Start','Stop','Restart','Create backup','Restore','Delete']){
+       if(['Create backup','Restore','Delete'].includes(action))await click('Load backups')
+       await click(action)
+       if(['Restore','Delete'].includes(action)){
+         if(!button('Confirm '+action)?.disabled)throw Error('Missing confirmation gate')
+         type(find('.zapxConfirm input'),action)
+       }
+       await click('Confirm '+action)
+       await wait(()=>find('.zapxControls [role=status]')?.textContent.startsWith(action+' accepted'),'mock '+action)
+     }
+     await report('PASS ZapX simulated login, metrics, cancellation, power and backups')
+     return
+   }
    if(fixture.vmLifecycle){
      const vm=(action,args={})=>invoke('vm',{action,...args})
      const config={name:'Lifecycle guest',os:'Windows 11',iso:fixture.iso,cores:2,ram:4096,disk:64,network:false,uefi:true,fast:true}

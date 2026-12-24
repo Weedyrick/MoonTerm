@@ -1,4 +1,12 @@
-# MoonTerm 1.9.1 verification
+# MoonTerm 1.10.2 verification
+
+The UI type check, production bundle and Node tests passed locally. The added tests cover ZapX session defaults, omission of extra inventory fields, paste confirmation and clipboard isolation during broadcast. A separate simulated DOM check exercised the panel with synthetic data, including rejected credentials, missing IPs, filtering and closing while loading.
+
+The preceding development build used Rust MSVC on Windows x64. All 50 enabled Rust tests passed. Four opt-in external checks were skipped. The native test build passed `--check-zapx` using a simulated provider and `--check-terminal` using an isolated local SSH server. ZapX checks included key verification, charts, cancellation, power controls and creating, restoring and deleting backups. The connection suite also passed after isolating test window clicks. It covered dashboard navigation, saved profiles, connection defaults, SFTP recovery and reconnecting. No personal API key or live infrastructure was used.
+
+The final unsigned 1.10.2 Windows x64 EXE passed a Microsoft Defender custom scan. Checks of the executable found no local Windows user profile paths or test driver markers. It opened a responsive MoonTerm window, initialized its isolated WebView and database and exited with code 0. Its SHA-256 digest is `544d1b55a17de4ec97f8e1ac596159fd14b6eb3e661c170113c6cfa573bad672`. The release results below are historical.
+
+## MoonTerm 1.9.1 verification
 
 Tested December 16, 2026 on Windows x64. The unsigned release executable reported version 1.9.1, opened a fresh isolated workspace and exited normally. Its SHA-256 digest is 5eb340d5bd6ee0b4ab022b1ce16ad3dbf2f1130fc4dba0d197a086823a38833d.
 

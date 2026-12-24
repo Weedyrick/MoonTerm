@@ -1,3 +1,4 @@
+import { version } from '../package.json'
 import {
   Monitor,
   Cable,
@@ -466,7 +467,7 @@ export async function preferences(
   nav.append(
     span('spacer'),
     btn('Keyboard shortcuts', Keyboard, shortcuts, 'plain', 'Shortcuts'),
-    div('settingsVersion', icon(ShieldCheck, 15), 'MoonTerm 1.10.1'),
+    div('settingsVersion', icon(ShieldCheck, 15), `MoonTerm ${version}`),
   )
   query.oninput = draw
   query.onkeydown = (e) => {

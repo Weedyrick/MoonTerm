@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
+import './check-version.mjs'
 import { build } from 'esbuild'
 
 // Load the real TypeScript functions without a shell session or interactive WebView.
 const result = await build({
   stdin: {
     contents:
-      "export { TerminalFrames } from './src/terminalFrames'; export { choices, validName, commandNames } from './src/linux'; export { promptPrefix } from './src/suggestions'; export { writeClipboard,readClipboard,setClipboardClear } from './src/common'",
+      `export { TerminalFrames } from './src/terminalFrames'
+       export { TerminalInput, needsPasteReview } from './src/terminalInput'
+       export { zapxProfile } from './src/zapx'
+       export { chartValues } from './src/zapxManage'
+       export { choices, validName, commandNames } from './src/linux'
+       export { promptPrefix } from './src/suggestions'
+       export { writeClipboard, readClipboard, setClipboardClear, additions } from './src/common'`,
     resolveDir: process.cwd(),
   },
   platform: 'node',
@@ -13,9 +20,46 @@ const result = await build({
   bundle: true,
   write: false,
 })
-const { TerminalFrames, choices, validName, commandNames, promptPrefix, writeClipboard, readClipboard, setClipboardClear } = await import(
+globalThis.matchMedia = () => ({ matches: false })
+const { TerminalFrames, TerminalInput, needsPasteReview, zapxProfile, chartValues, additions,
+  choices, validName, commandNames, promptPrefix, writeClipboard, readClipboard, setClipboardClear } = await import(
   'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64')
 )
+delete globalThis.matchMedia
+assert.deepEqual(chartValues([{cpu:0},{cpu:null},{cpu:50}], 'cpu'), {heights:[0,null,50],label:'50.0%'})
+assert.equal(chartValues([{rx:2048}], 'rx').label,'2.0 KiB/s')
+assert.equal(chartValues([{}], 'ram').label,'Unavailable')
+assert.equal(chartValues([{fan:2050,fanUnit:'RPM'}],'fan').label,'2050.0 RPM')
+
+{
+  const local = [], other = []
+  const input = new TerminalInput(s => local.push(s), s => other.push(s))
+  input.data('a')
+  input.paste({ paste: text => input.data(text) }, 'clipboard')
+  assert.throws(() => input.paste({ paste() { throw Error('closed') } }, 'unused'))
+  input.data('b')
+  assert.deepEqual(local, ['a', 'clipboard', 'b'])
+  assert.deepEqual(other, ['a', 'b'])
+  for (const c of ['\n', '\r', '\t', '\x1b', '\x85', '\u2028', '\u2029'])
+    assert.ok(needsPasteReview('one' + c + 'two'))
+  assert.equal(needsPasteReview('hello world'), false)
+  console.log('Verified focused-only paste, control review and broadcast recovery.')
+}
+{
+  const server = { name: 'Demo', host: '192.0.2.5', token: 'excluded', startCommand: 'excluded' }
+  const prefs = { ...additions, sshPort: 2222, defaultUser: 'example' }
+  for (const mode of ['ssh', 'sftp', 'rdp']) {
+    const p = zapxProfile(server, mode, prefs)
+    assert.equal(p.transport, mode)
+    assert.equal(p.port, mode === 'rdp' ? 3389 : 2222)
+    assert.equal(p.user, mode === 'rdp' ? '' : 'example')
+    assert.equal(p.options.group, 'ZapX')
+    assert.equal(p.host, server.host)
+    assert.ok(!JSON.stringify(p).includes('excluded'))
+  }
+  assert.throws(() => zapxProfile({ host: null }, 'ssh', prefs))
+  console.log('Verified ZapX session defaults and exclusion of unrelated fields.')
+}
 
 function prefix(
   before,

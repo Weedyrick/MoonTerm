@@ -14,7 +14,7 @@ if not FIXTURE_EXE.is_file() or b"MOON_TEST" not in FIXTURE_EXE.read_bytes():
 TMP = HERE / "tmp"
 TMP.mkdir(exist_ok=True)
 work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
-if any(flag in sys.argv for flag in ["--check-pc","--check-ai","--check-portable","--check-workspace"]):
+if any(flag in sys.argv for flag in ["--check-pc","--check-ai","--check-portable","--check-workspace","--check-zapx"]):
     print(work,flush=True)
     if "--check-portable" in sys.argv:
         kit=work/'Travel kit'
@@ -29,7 +29,7 @@ if any(flag in sys.argv for flag in ["--check-pc","--check-ai","--check-portable
 "HostName"="two.example"
 """,encoding='utf-16')
         (kit/'export.reg').write_text('OMITTED_TEXT')
-    (work/"test.json").write_text(json.dumps(dict(workspaceRun="--check-workspace" in sys.argv,pcRun="--check-pc" in sys.argv, aiRun="--check-ai" in sys.argv,portableRun="--check-portable" in sys.argv,folder=str(work))),encoding="utf8")
+    (work/"test.json").write_text(json.dumps(dict(zapxRun="--check-zapx" in sys.argv,workspaceRun="--check-workspace" in sys.argv,pcRun="--check-pc" in sys.argv, aiRun="--check-ai" in sys.argv,portableRun="--check-portable" in sys.argv,folder=str(work))),encoding="utf8")
     proc=subprocess.Popen([str(FIXTURE_EXE)],env={**os.environ,"MOON_TEST":str(work)})
     capture=subprocess.Popen(["pwsh.exe","-NoProfile","-File",str(HERE/"capture.ps1"),str(proc.pid),str(work)],creationflags=0x08000000)
     try:

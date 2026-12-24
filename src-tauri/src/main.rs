@@ -16,6 +16,7 @@ mod telnet;
 mod windows;
 mod vm;
 mod vm_storage;
+mod zapx;
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -144,6 +145,8 @@ async fn route(app: AppHandle, state: &State, m: Value) -> Result<Value> {
         "showTool" | "showWorkspace" | "minimizeWindow" => {
             return tauri::async_runtime::spawn_blocking(move || windows::change(&app, &m)).await?;
         }
+        "zapxHelp" => return av::open_site("https://zap-hosting.com/en/api"),
+        "zapxInventory" | "zapxAction" => return zapx::inventory(m).await,
         "crowAccount" => return av::open_site("https://chat.crowbot.sh/"),
         "crowDocs" => return av::open_site("https://crowbot.sh/docs/quickstart"),
         "crowKeySave" | "crowKeyForget" | "crowKeyStatus" => {

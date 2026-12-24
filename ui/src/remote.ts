@@ -378,6 +378,8 @@ import { Activity as Pulse, Cable } from 'lucide'
 import { Activity, bytes } from './activity'
 import { kind, fileMode } from './connections'
 
+import { needsPasteReview, TerminalInput } from './terminalInput'
+
 export class Remote {
   readonly node = div('remote')
   files?: Files
@@ -424,6 +426,7 @@ export class Remote {
   private opening = new Map<string, Files>()
   private terminalTools = div('terminalTools')
   private paused = false
+  private input: TerminalInput
   private zoomBy = 0
   private pauseButton = btn('Pause terminal input', Keyboard, () => this.pauseInput())
   private pauseBar = div(
@@ -448,7 +451,7 @@ export class Remote {
     ring: () => void,
     private showLogin?: () => unknown,
     private typeSavedPassword?: () => unknown,
-    private broadcast?: (text: string) => void,
+    broadcast?: (text: string) => void,
   ) {
     this.prefs = prefs
     this.blocks = blockView(id, host)
@@ -490,10 +493,10 @@ export class Remote {
           this.connected && !this.paused && this.viewingTerminal && !!this.node.closest('.page.focused'),
       )
     }
+    this.input = new TerminalInput(text => this.sendTyped(text), broadcast)
     this.term.onData((text) => {
       if (!this.connected || this.paused || t === 'sftp' || t === 'vnc') return
-      this.sendTyped(text)
-      this.broadcast?.(text)
+      this.input.data(text)
     })
     this.term.onResize(({ cols, rows }) => {
       if (this.connected && t !== 'sftp') post('resize', { session: id, cols, rows })
@@ -1003,8 +1006,9 @@ export class Remote {
   private async paste(text?: string) {
     if (!this.connected || this.paused) return
     text ??= await readClipboard()
-    if (!text) return
-    const risky = /[\r\n\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)
+    if (!text || this.disposed || !this.connected || this.paused ||
+        !this.viewingTerminal || !this.node.closest('.page.focused')) return
+    const risky = needsPasteReview(text)
     if (
       (risky || this.prefs.confirmPaste) &&
       !(await confirmAction(
@@ -1020,8 +1024,9 @@ export class Remote {
       ))
     )
       return
-    if (!this.connected || this.paused || this.disposed || !this.node.closest('.page.focused')) return
-    this.term.paste(text)
+    if (!this.connected || this.paused || this.disposed || !this.viewingTerminal ||
+        !this.node.closest('.page.focused')) return
+    this.input.paste(this.term, text)
     this.term.focus()
   }
   private match(prev = false) {

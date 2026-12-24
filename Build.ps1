@@ -7,8 +7,16 @@ param(
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
+$previousFlags=$env:CARGO_ENCODED_RUSTFLAGS
 Push-Location $PSScriptRoot
 try {
+  # Rust panic locations can otherwise embed the build machine's user profile.
+  $flags = if ($previousFlags) { @($previousFlags -split [char]31) }
+    elseif ($env:RUSTFLAGS) { @($env:RUSTFLAGS -split '\s+' | Where-Object { $_ }) }
+  $env:CARGO_ENCODED_RUSTFLAGS = (@($flags | Where-Object { $_ }) + @(
+    "--remap-path-prefix=$env:USERPROFILE=/user"
+    "--remap-path-prefix=$PSScriptRoot=/moonterm"
+  )) -join [char]31
   if (Test-Path -LiteralPath '.tooling\cargo\bin\cargo.exe') {
     $env:CARGO_HOME=Join-Path $PSScriptRoot '.tooling\cargo'
     $env:RUSTUP_HOME=Join-Path $PSScriptRoot '.tooling\rustup'
@@ -16,6 +24,9 @@ try {
   }
   Push-Location ui
   try {
+    if (Test-Path ..\.tooling\npm\node_modules\.bin\npm.cmd) {
+      $env:Path="$(Resolve-Path ..\.tooling\npm\node_modules\.bin);$env:Path"
+    }
     if ($RestoreUi -or !(Test-Path -LiteralPath 'node_modules\.bin\tsc.cmd')) {
       npm ci --ignore-scripts --no-audit --no-fund
     }
@@ -30,6 +41,7 @@ try {
     }
     cargo test --manifest-path $manifest --release --locked
     cargo build --manifest-path $manifest --release --locked --features fixture
+    & .\.testenv\Scripts\python.exe -X utf8 tests\run.py --check-zapx
     & .\.testenv\Scripts\python.exe -X utf8 tests\run.py --check-workspace
     & .\.testenv\Scripts\python.exe -X utf8 tests\run.py --check-portable
     & .\.testenv\Scripts\python.exe -X utf8 tests\run.py --check-login
@@ -41,6 +53,12 @@ try {
   # The shipping executable always comes from a build without the fixture feature.
   cargo build --manifest-path $manifest --locked --release
   $compiled=Join-Path $PSScriptRoot 'src-tauri\target\release\moonterm.exe'
+  $bytes=[IO.File]::ReadAllBytes($compiled)
+  foreach ($encoding in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)) {
+    if ($encoding.GetString($bytes).Replace('/','\').Contains($env:USERPROFILE,[StringComparison]::OrdinalIgnoreCase)) {
+      throw 'Local profile path detected in compiled executable. Do not distribute this build.'
+    }
+  }
   if (!$SigningThumbprint) {
     Write-Output "Unsigned build at $compiled"
     return
@@ -70,5 +88,5 @@ try {
   "$($hash.Hash.ToLowerInvariant())  MoonTerm.exe" | Set-Content -LiteralPath "$destination\SHA256SUMS.txt" -Encoding ascii
   node notices.mjs $destination
   if(Test-Path -LiteralPath 'README.md'){Copy-Item -LiteralPath 'README.md' -Destination $destination -Force}
-} finally { Pop-Location }
+} finally { $env:CARGO_ENCODED_RUSTFLAGS=$previousFlags; Pop-Location }
 

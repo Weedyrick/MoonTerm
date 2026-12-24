@@ -44,3 +44,15 @@ __pycache__/
 *.pyc
 .vscode/
 .idea/
+# Local connection and credential material
+.ssh/
+known_hosts*
+authorized_keys
+*.ovpn
+*.rdp
+*.p7b
+*.jks
+*.secret
+*.secrets
+*.sqlite3-*
+*.pdb

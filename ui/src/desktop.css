@@ -74,7 +74,7 @@
   font-size: 19px;
 }
 .brand::after {
-  content: '1.9.2';
+  content: attr(data-version);
   font: 600 10px var(--code);
   color: var(--muted);
   background: var(--panel);

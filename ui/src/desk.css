@@ -648,3 +648,49 @@ body.broadcasting #tools .broadcastBtn {
 }
 
 .vmHub .vmDestructive,.vmHub .vmEphemeral { color:#ff998d; border-color:#964849 }
+
+.sessions .zapxOpen {
+  flex: none;
+  width: 100%;
+  margin-top: 7px;
+  padding: 7px 10px;
+  background: var(--tint);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--accent);
+}
+.sessions .zapxOpen:hover { border-color: currentColor }
+.zapxHub, .zapxList, .zapxCard { display: flex; flex-direction: column; gap: 12px }
+.zapxHub > * { flex: none }
+.zapxHub :is(input,select) { width: 100%; min-width: 0 }
+.zapxHub .red { color: var(--red, #d95353) }
+.zapxIntro, .zapxCard {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--side);
+}
+.zapxIntro { display: flex; gap: 12px; background: var(--tint) }
+.zapxIntro svg { color: var(--accent); flex: none }
+.zapxIntro p { margin: 5px 0 0; color: var(--soft); line-height: 1.5 }
+.zapxActions { display: flex; flex-wrap: wrap; gap: 7px }
+.zapxActions button { flex: 1; white-space: nowrap; min-height: 32px }
+.zapxCard { gap: 7px }
+.zapxCard code { font-family: var(--code); overflow-wrap: anywhere }
+.zapxBadge { color: var(--accent); background: var(--tint); padding: 3px 8px; border-radius: 20px;
+  max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px }
+.zapxCard :empty { display: none }
+.zapxDetail, .zapxControls, .zapxConfirm:not(:empty) {
+  display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow-wrap: anywhere;
+}
+.zapxHub [hidden], .zapxDetail:empty, .zapxConfirm:empty { display: none }
+.zapxControls { margin: 0; border: 0; padding: 0 }
+.zapxGraphs { display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); gap: 9px }
+.zapxChart, .zapxConfirm:not(:empty) {
+  background: var(--side); border: 1px solid var(--line); border-radius: 10px; padding: 11px;
+}
+.zapxConfirm:not(:empty) { border-color: var(--accent) }
+.zapxChart strong { display: block; font: 600 16px var(--code); margin: 5px 0 9px }
+.zapxBars { height: 48px; display: flex; align-items: end; gap: 1px; background: var(--tint); overflow: hidden }
+.zapxBars i { flex: 1; max-width: 14px; background: var(--accent); border-radius: 2px 2px 0 0 }
+.zapxChart:nth-child(even) i { opacity: .78 }

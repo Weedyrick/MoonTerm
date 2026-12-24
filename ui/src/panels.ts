@@ -53,6 +53,7 @@ let movingWindow = false,
   returning = false,
   solo: Entry | 'session' | undefined
 const known = [
+  'zapxHub',
   'aiHub',
   'migrationHub',
   'loginHub',
