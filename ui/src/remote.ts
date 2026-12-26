@@ -1013,7 +1013,7 @@ export class Remote {
       (risky || this.prefs.confirmPaste) &&
       !(await confirmAction(
         'Paste into terminal?',
-        (risky ? 'Line breaks or controls could execute commands immediately. ' : '') +
+        (risky ? 'This paste contains line breaks, controls or invisible formatting. It may run commands or change how they appear. ' : '') +
           'Paste ' +
           text.length +
           ' characters into ' +

@@ -1,6 +1,6 @@
 {
   "name": "moonterm-ui",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "scripts": {
     "test": "node test-linux.mjs",
     "build": "tsc && node build.mjs"

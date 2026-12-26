@@ -9,7 +9,7 @@ const result = await build({
       `export { TerminalFrames } from './src/terminalFrames'
        export { TerminalInput, needsPasteReview } from './src/terminalInput'
        export { zapxProfile } from './src/zapx'
-       export { chartValues } from './src/zapxManage'
+       export { sampleDate, chartValues } from './src/zapxManage'
        export { choices, validName, commandNames } from './src/linux'
        export { promptPrefix } from './src/suggestions'
        export { writeClipboard, readClipboard, setClipboardClear, additions } from './src/common'`,
@@ -21,11 +21,14 @@ const result = await build({
   write: false,
 })
 globalThis.matchMedia = () => ({ matches: false })
-const { TerminalFrames, TerminalInput, needsPasteReview, zapxProfile, chartValues, additions,
+const { TerminalFrames, TerminalInput, needsPasteReview, zapxProfile, sampleDate, chartValues, additions,
   choices, validName, commandNames, promptPrefix, writeClipboard, readClipboard, setClipboardClear } = await import(
   'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64')
 )
 delete globalThis.matchMedia
+assert.equal(sampleDate(1e30),'')
+assert.equal(sampleDate('bad date'),'')
+assert.equal(sampleDate(1700000000),sampleDate(1700000000000))
 assert.deepEqual(chartValues([{cpu:0},{cpu:null},{cpu:50}], 'cpu'), {heights:[0,null,50],label:'50.0%'})
 assert.equal(chartValues([{rx:2048}], 'rx').label,'2.0 KiB/s')
 assert.equal(chartValues([{}], 'ram').label,'Unavailable')
@@ -42,7 +45,8 @@ assert.equal(chartValues([{fan:2050,fanUnit:'RPM'}],'fan').label,'2050.0 RPM')
   assert.deepEqual(other, ['a', 'b'])
   for (const c of ['\n', '\r', '\t', '\x1b', '\x85', '\u2028', '\u2029'])
     assert.ok(needsPasteReview('one' + c + 'two'))
-  assert.equal(needsPasteReview('hello world'), false)
+  for(const c of ['\u200b','\u202e','\u2066','\ufeff']) assert.ok(needsPasteReview('one'+c+'two'))
+  assert.equal(needsPasteReview('hello world 世界'), false)
   console.log('Verified focused-only paste, control review and broadcast recovery.')
 }
 {

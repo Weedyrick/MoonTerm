@@ -68,7 +68,8 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
   )
   const key = field('password', 'zapx_…')
   key.maxLength = 512
-  const search = field('search', 'Filter by name, IP, region or status')
+  key.autocomplete = 'off'
+  const search = field('search', 'Filter by name, ID, game, IP, region or status')
   search.ariaLabel = 'Filter ZapX servers'
   const status = span('muted', 'Select a server type and enter your personal API key.')
   status.setAttribute('role', 'status')
@@ -80,14 +81,30 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
   let close: () => void
   function render() {
     dispose()
+    status.classList.remove('red')
+    refresh.hidden = !sessionKey
     const query = search.value.trim().toLowerCase()
     const visible = servers.filter((s) =>
-      [s.name, s.host, s.region, s.status].some((v) => v?.toLowerCase().includes(query)),
+      [s.name, s.id, s.game, s.host, s.region, s.status].some((v) => v?.toLowerCase().includes(query)),
     )
     status.textContent = servers.length
       ? visible.length + ' of ' + servers.length + ' servers · Review settings before connecting'
       : 'No servers of this type are visible to this key.'
     list.replaceChildren()
+    if (!visible.length && servers.length)
+      list.append(
+        btn(
+          'Clear filter',
+          null,
+          () => {
+            search.value = ''
+            render()
+            search.focus()
+          },
+          'secondary',
+          'Clear filter',
+        ),
+      )
     for (const s of visible) {
       const actions = div('zapxActions')
       if (s.host) {
@@ -118,7 +135,7 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
             () => {
               if (!sessionKey || !actions.isConnected) return
               dispose()
-              list.hidden = search.hidden = true
+              refresh.hidden = list.hidden = search.hidden = true
               status.textContent = 'Server management'
               dispose = manageServer(
                 detail,
@@ -153,6 +170,9 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
   }
   function reset() {
     sessionKey = ''
+    key.value = ''
+    keyRow.hidden = load.hidden = verify.hidden = false
+    refresh.hidden = forget.hidden = true
     dispose()
     list.hidden = false
     servers = []
@@ -163,20 +183,24 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
     status.textContent = 'Enter your personal API key to load servers.'
   }
   kind.onchange = reset
-  key.oninput = reset
+  key.oninput = () => status.classList.remove('red')
   search.hidden = true
   search.oninput = render
+  function setLoading(busy: boolean) {
+    list.inert = busy
+    for (const control of [forget, refresh, search, verify, load, key, kind]) control.disabled = busy
+  }
   async function fetchServers(verifyOnly = false) {
     if (load.disabled || !key.isConnected) return
-    reset()
-    const token = key.value.trim()
+    const token = sessionKey || key.value.trim()
     key.value = ''
     if (!/^zapx_[!-~]{1,507}$/.test(token)) {
       status.textContent = 'Enter a ZapX API key starting with zapx_.'
       key.focus()
       return
     }
-    verify.disabled = load.disabled = key.disabled = kind.disabled = true
+    setLoading(true)
+    status.classList.remove('red')
     status.textContent = verifyOnly ? 'Checking API access…' : 'Loading servers…'
     try {
       if (verifyOnly) {
@@ -186,16 +210,18 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
       }
       const result = await call<ServerInfo[]>('zapxInventory', { kind: kind.value, token })
       if (!list.isConnected) return
-      sessionKey = result.length ? token : ''
+      sessionKey = token
+      keyRow.hidden = load.hidden = verify.hidden = true
+      forget.hidden = false
       servers = result
       search.hidden = !servers.length
       render()
-      if (servers.length) search.focus()
     } catch (error) {
       status.classList.add('red')
       status.textContent = error instanceof Error ? error.message : 'Unable to load ZapX servers.'
     } finally {
-      verify.disabled = load.disabled = key.disabled = kind.disabled = false
+      setLoading(false)
+      if (key.isConnected) (sessionKey ? (servers.length ? search : refresh) : key).focus()
     }
   }
   const load = btn('Load ZapX servers', Cloud, () => fetchServers(), 'primary', 'Load servers')
@@ -212,6 +238,19 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
       load.click()
     }
   }
+  const refresh = btn('Refresh servers', null, () => fetchServers(), 'primary', 'Refresh servers')
+  const forget = btn(
+    'Forget key',
+    null,
+    () => {
+      reset()
+      key.focus()
+    },
+    'secondary',
+    'Forget key',
+  )
+  refresh.hidden = forget.hidden = true
+  const keyRow = labeled('Personal API key', key)
   const body = div(
     'dialogBody zapxHub',
     div(
@@ -228,11 +267,13 @@ export async function zapx(prefs: Prefs, open: (profile?: Profile) => void) {
       ),
     ),
     labeled('Server type', kind),
-    labeled('Personal API key', key),
+    keyRow,
     div(
       'zapxActions',
       load,
       verify,
+      refresh,
+      forget,
       btn(
         'Open ZapX API guide in browser',
         ExternalLink,

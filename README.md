@@ -11,27 +11,28 @@
 
 MoonTerm is a portable Windows x64 desktop app for people who work across several Linux servers. Open a shell and its SFTP browser together, compare traffic across tabs, or put four terminals side by side. Save the arrangement under a project name and return to it later. Restoring a workspace opens the tabs disconnected.
 
-## What's new in 1.10.2
+## What's new in 1.10.3
 
-- [ZapX servers](GUIDE.md#connect-a-zapx-server) connects to VPS, dedicated and game servers with your own personal key. Use **Manage** for live charts and confirmed power actions. VPS and game servers also support listing, creating, restoring and deleting backups.
-- Terminal paste stays in the focused tab during broadcast. Pasting tabs and additional control characters requires confirmation.
-- The sidebar, settings and workspace use the same version label.
+- [ZapX servers](GUIDE.md#connect-a-zapx-server) now keeps your filter when you refresh. Search by server ID or game and choose **Forget key** to end the session.
+- Compare the last hour, day or week of VPS and dedicated server metrics. Charts distinguish zero readings from activity.
+- MoonTerm asks before pasting invisible formatting or text direction controls into a terminal.
+- Updated ZIP handling for local AI runtime downloads.
 
-- Windows builds remap local profile paths. The EXEs and portable ZIPs for versions 1.9.1 through 1.10.1 were withdrawn because they contained build paths. Their source remains available.
+The Windows EXEs and portable ZIPs for 1.9.1 through 1.10.1 were withdrawn because they included local build paths. Their source remains available.
 
-## Download 1.10.2
+## Download 1.10.3
 
 Choose the portable ZIP for the app and documentation, or download the standalone EXE. Extract ZIP files before opening them.
 
 | Download | What you get |
 | --- | --- |
-| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.2/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
-| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.2/MoonTerm-1.10.2-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
-| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.2/MoonTerm-1.10.2-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
+| **[MoonTerm.exe](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.3/MoonTerm.exe)** | The unsigned Windows x64 application. Run it directly. |
+| **[Portable ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.3/MoonTerm-1.10.3-win-x64.zip)** | The same EXE, guide, test results, dependency notices and executable checksum. |
+| **[Source ZIP](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.3/MoonTerm-1.10.3-source.zip)** | The tagged source, dependency lockfiles, build scripts and tests. |
 
 Windows needs the Microsoft Edge WebView2 Runtime. SSH and SFTP use the Windows OpenSSH Client. The optional local AI model and ClamAV engine are separate downloads.
 
-**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.2/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
+**Verify the download.** Compare `Get-FileHash .\MoonTerm.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/Weedyrick/MoonTerm/releases/download/v1.10.3/SHA256SUMS.txt). This build is unsigned. Windows may display an unknown publisher warning.
 
 ![The Connections dashboard comparing two SSH sessions, incoming and outgoing traffic, CPU, memory and disk use](docs/images/fleet.png)
 

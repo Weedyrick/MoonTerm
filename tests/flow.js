@@ -52,8 +52,21 @@ void (async()=>{
      if(token.value)throw Error('Key field was not cleared')
      type(token,'zapx_test_only')
      await click('Load servers')
+     const search=await wait(()=>find('.zapxHub input[type=search]'),'server filter')
+     type(search,'missing-server')
+     await click('Clear filter')
+     type(search,'Demo')
+     await click('Refresh servers')
+     await wait(()=>!search.disabled,'refresh')
+     if(search.value!=='Demo')throw Error('Filter lost on refresh')
      await click('Manage Demo server')
      await wait(()=>document.querySelectorAll('.zapxChart').length===4,'graphs')
+     const range=find('.zapxControls select')
+     range.value='24h'
+     range.dispatchEvent(new Event('change'))
+     await wait(()=>document.querySelectorAll('.zapxChart').length===4,'day graphs')
+     await click('Pause')
+     await click('Resume')
      await click('Restart')
      await click('Cancel')
      if(find('.zapxConfirm button'))throw Error('Confirmation still open')
@@ -67,6 +80,14 @@ void (async()=>{
        await click('Confirm '+action)
        await wait(()=>find('.zapxControls [role=status]')?.textContent.startsWith(action+' accepted'),'mock '+action)
      }
+     await click('Back to servers')
+     await click('Forget key')
+     if(token.value||find('.zapxCard')||!find('.zapxHub input[type=password]'))throw Error('Session did not reset')
+     type(token,'zapx_test_only')
+     const kind=find('.zapxHub select')
+     kind.value='game'
+     kind.dispatchEvent(new Event('change'))
+     if(token.value)throw Error('Key retained after type change')
      await report('PASS ZapX simulated login, metrics, cancellation, power and backups')
      return
    }

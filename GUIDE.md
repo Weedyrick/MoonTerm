@@ -1,4 +1,4 @@
-# MoonTerm 1.10.2 user guide
+# MoonTerm 1.10.3 user guide
 
 Extract the Windows x64 ZIP and open **MoonTerm.exe**. MoonTerm uses the Microsoft Edge WebView2 Runtime and the Windows OpenSSH Client tools for SSH and SFTP. Session data stays in your Windows profile.
 
@@ -8,19 +8,19 @@ Open **ZapX servers** in the sidebar or search for ZapX with **Ctrl+K**. Each pe
 
 1. In ZapX, open **Settings → API Access**. Create a personal key with only the permissions you need. Viewing, metrics, power actions and backups may require separate grants. The [ZapX Customer API](https://zap-hosting.com/en/api) requires an active ZapX Pass. Without API access, choose **Manual setup** and enter your server address yourself.
 2. Choose **VPS**, **Dedicated servers** or **Game servers**. Paste the key into **Personal API key**. **Test key** checks the account endpoint without changing any service. **Load servers** requests the selected inventory. Both clear the field, so enter the key again after testing. Clear your system clipboard and any clipboard history separately.
-3. Filter the returned list by name, address, status or region. It shows a snapshot. Loading again or switching server types requires the key again. A server without an assigned IP has no connection buttons.
+3. Filter the returned list by name, ID, game, address, status or region. **Refresh servers** keeps your filter and reuses the key for this session. **Forget key** clears the list and returns to sign-in. A server without an assigned IP has no connection buttons.
 4. Choose **SSH**, **SFTP** or **RDP**. Review the address, port and account in the new tab. Confirm the SSH fingerprint independently before trusting a new host. The API key cannot sign you into the operating system.
 
 ### Manage a server
 
 Choose **Manage** on a server. Review its name and ID before taking action.
 
-- Resource charts refresh every 30 seconds while visible. **Pause** stops polling. The sample time reflects the provider's data. VPS graphs show CPU, memory, network and disk activity. Game server graphs accumulate CPU, memory and storage samples while open. Dedicated hardware can report power, fan speed and temperatures. Missing sensors are omitted.
+- Resource charts refresh every 30 seconds while visible. Choose the last hour, 24 hours or 7 days for VPS and dedicated servers. Long histories show up to 120 evenly spaced samples, so brief peaks can be missed. **Refresh** requests fresh samples. **Pause** stops polling and **Resume** fetches an update. The sample time reflects the provider's data. VPS graphs show CPU, memory, network and disk activity. Game server graphs accumulate CPU, memory and storage samples while open. Dedicated hardware can report power, fan speed and temperatures. Missing sensors are omitted.
 - **Start**, **Stop** and **Restart** require confirmation. Stopping or restarting interrupts sessions. Dedicated hardware uses graceful shutdown and restart requests.
 - **Load backups** lists VPS or game backups and available slots when supplied. **Create backup** requests a new backup without replacing an existing one. **Restore** overwrites server data. **Delete** permanently removes the selected backup. Verify its date and ID, then type the displayed action and confirm. The dedicated server API has no equivalent backup controls.
 - Acceptance may mean an operation is queued. Reload backups or inventory to verify the outcome. Check the provider panel before repeating an interrupted request.
 
-MoonTerm holds the key in memory for panel requests to ZapX over HTTPS. Changing service type, entering a new key, closing the panel or locking the vault clears the active inventory and key. Minimizing keeps the session open. Closing the panel does not cancel a submitted action. Saved SSH, SFTP and RDP profiles do not contain the API key. Revoke unused keys in ZapX.
+MoonTerm holds the key in memory for panel requests to ZapX over HTTPS. Changing service type, choosing **Forget key**, closing the panel or locking the vault clears the active inventory and key. Minimizing keeps the session open. Closing the panel does not cancel a submitted action. Saved SSH, SFTP and RDP profiles do not contain the API key. Revoke unused keys in ZapX.
 
 ## Create a local virtual machine
 
@@ -238,7 +238,7 @@ Open **Settings** in the sidebar, select the gear on the top bar or press **Ctrl
 | --- | --- | --- |
 | Workspace | Theme, density, Moonrise or Northern lights artwork, minimal header, launch layout, sidebar width, sidebar visibility and motion | Appearance updates when saved. Launch choices apply on restart. Dragging the sidebar also saves the width |
 | Connections | Saved session opening behavior, new tab type, SSH username and port, address family, timeout, keepalive interval, unanswered probes, compression, baud rate and local shell | Opening behavior applies when selecting a saved SSH or SFTP session. Other defaults apply to new forms |
-| Terminal | Font, size, line spacing, scrollback, cursor shape and blink, ligatures, GPU rendering, right click, automatic copying, paste review and visual bell | Open terminals update when saved. Reducing scrollback can discard older output. Multiline or control-character pastes always require review |
+| Terminal | Font, size, line spacing, scrollback, cursor shape and blink, ligatures, GPU rendering, right click, automatic copying, paste review and visual bell | Open terminals update when saved. Reducing scrollback can discard older output. Pastes containing line breaks, control characters or common invisible formatting marks always require review |
 | Files & editor | Open the file sidebar with SSH, show hidden files, editor type size, line wrap, tab width and indentation | Sidebar and wrapping defaults apply to new sessions and documents. Display size, indentation and hidden file visibility update in open sessions |
 | Monitoring | Sample interval, alert level, bits or bytes per second and chart length | Rate units and chart lengths update across MoonTerm. Sample intervals and alert thresholds initialize new sessions. Monitoring starts on request |
 
@@ -487,13 +487,13 @@ The eye and file filters do not change access rights. Windows manages DPAPI keys
 
 MoonTerm stores its sessions, settings, host pins, snippets, local notebook, remembered SSH passwords, remembered Crowbot keys, window geometry and layouts as DPAPI-protected values in SQLite at %LOCALAPPDATA%\MoonTerm\workspace.sqlite3. Protection is scoped to the current Windows user. Copying the EXE to another machine does not carry these records with it. A saved SSH password is matched to a profile ID, username, address, port and approved host fingerprint. An offline save binds to the verified fingerprint on first use if no pin exists. Duplicating a session with a new ID leaves the stored password behind. Editing the login, removing the session or forgetting its host pin removes the stored password. Active SSH sessions can still reuse their in-memory encrypted value until closed. Windows user protection does not isolate data from other software running as that account. A temporary OpenSSH pin file contains the public host key with a salted OpenSSH host hash so that password prompts can show the real hostname. OpenSSH receives secrets through an askpass helper using a DPAPI-encrypted value during an active session. User files and the WebView2 runtime profile are separate from the encrypted database. This build has no cloud sync, session recording or telemetry service. Hosted chat is optional and initiated from F6.
 
-MoonTerm 1.10.2 is unsigned. Windows may display an unknown publisher warning. Compare the SHA-256 hash of MoonTerm.exe with SHA256SUMS.txt from the GitHub release. The signature verification script applies only to signed builds.
+MoonTerm 1.10.3 is unsigned. Windows may display an unknown publisher warning. Compare the SHA-256 hash of MoonTerm.exe with SHA256SUMS.txt from the GitHub release. The signature verification script applies only to signed builds.
 
 ## Source build
 
 The project uses Tauri 2, Rust, React and TypeScript, xterm.js with WebGL and a fallback renderer, CodeMirror, portable-pty, serialport, russh for host-key checks, russh-sftp and the Windows OpenSSH executables. Locked dependencies are in src-tauri/Cargo.lock and ui/package-lock.json.
 
-Run **.\Build.ps1** in PowerShell 7 with a current Rust MSVC toolchain, Visual C++ build tools, Windows SDK and Node.js. **-RestoreUi** refreshes locked frontend dependencies. **-Test** runs the Rust unit tests, builds a test-only driver and runs a Python 3.11+ AsyncSSH loopback fixture before rebuilding the shipping target. The fixture uses disposable keys and files, simulated Linux counters and Unix modes, a virtual serial loop, test-only RDP argument handling and loopback TCP listeners. It also opens its own local Command Prompt for an echo and exit check. With an installed Windows ClamAV engine and current signatures, the fixture scans disposable files using the real engine. Its setup and update calls are simulated. **-SigningThumbprint** accepts a certificate in the current user's Personal store and creates a signed release. Add **-VersionedRelease** to place the output under release\1.10.2 while an older build is open. Unsigned builds leave the signed release alone.
+Run **.\Build.ps1** in PowerShell 7 with a current Rust MSVC toolchain, Visual C++ build tools, Windows SDK and Node.js. **-RestoreUi** refreshes locked frontend dependencies. **-Test** runs the Rust unit tests, builds a test-only driver and runs a Python 3.11+ AsyncSSH loopback fixture before rebuilding the shipping target. The fixture uses disposable keys and files, simulated Linux counters and Unix modes, a virtual serial loop, test-only RDP argument handling and loopback TCP listeners. It also opens its own local Command Prompt for an echo and exit check. With an installed Windows ClamAV engine and current signatures, the fixture scans disposable files using the real engine. Its setup and update calls are simulated. **-SigningThumbprint** accepts a certificate in the current user's Personal store and creates a signed release. Add **-VersionedRelease** to place the output under release\1.10.3 while an older build is open. Unsigned builds leave the signed release alone.
 
 For an additional cancellation check on a development PC with the scanner and current signatures, run the following in the project directory after building the UI and preparing the Python test environment. This test only uses the fixture build and disposable files. It checks both original files and both destination directories.
 

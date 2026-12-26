@@ -48,6 +48,12 @@ export function chartValues(points: Point[], key: (typeof charts)[number][0]) {
   }
 }
 
+export function sampleDate(value?: string | number) {
+  if (value == null || value === '') return ''
+  const date = new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value)
+  return Number.isFinite(date.getTime()) ? date.toISOString() : ''
+}
+
 export function manageServer(
   root: HTMLElement,
   server: { id: string; name: string; host: string | null; status: string },
@@ -57,6 +63,7 @@ export function manageServer(
 ) {
   let alive = true,
     busy = false,
+    generation = 0,
     reading = false,
     polling = true
   let history: Point[] = []
@@ -70,14 +77,31 @@ export function manageServer(
   const backupList = div('zapxList')
   const prompt = div('zapxConfirm')
   const controls = el('fieldset', 'zapxControls')
-  const signature = (p: Point) =>
-    p.sampled || (p.time ? new Date(p.time < 1e12 ? p.time * 1000 : p.time).toISOString() : '')
+  const signature = (p: Point) => sampleDate(p.sampled) || sampleDate(p.time)
+  const period = el('select')
+  period.ariaLabel = 'Resource history'
+  period.append(
+    new Option('Last hour', '1h'),
+    new Option('Last 24 hours', '24h'),
+    new Option('Last 7 days', '7d'),
+  )
+  const manual = btn('Refresh metrics', null, () => refresh(), 'secondary', 'Refresh')
+  period.onchange = () => {
+    generation++
+    history = []
+    graphs.replaceChildren()
+    polling = true
+    toggle.textContent = 'Pause'
+    updated.textContent = 'Loading resource samples…'
+    void refresh()
+  }
   async function refresh() {
     if (!alive || reading || !polling || document.hidden || root.closest('[hidden]')) return
-    reading = true
+    const current = generation
+    manual.disabled = reading = true
     try {
-      const points = await request<Point[]>('metrics')
-      if (!alive || !polling) return
+      const points = await request<Point[]>('metrics', kind === 'game' ? {} : { period: period.value })
+      if (!alive || !polling || current !== generation) return
       if (points.length === 1 && kind === 'game') {
         const last = history.at(-1)
         if (last && signature(last) && signature(last) === signature(points[0])) history.pop()
@@ -90,7 +114,7 @@ export function manageServer(
         const bars = div('zapxBars')
         for (const h of heights) {
           const bar = el('i')
-          bar.style.height = h === null ? '0' : Math.max(2, h) + '%'
+          bar.style.height = !h ? '0' : Math.max(2, h) + '%'
           bars.append(bar)
         }
         graphs.append(div('zapxChart', span('muted', title), el('strong', '', label), bars))
@@ -103,20 +127,29 @@ export function manageServer(
             : 'Fetched ' + new Date().toLocaleTimeString()) + ' · 30s refresh'
         : 'No supported samples available for this server.'
     } catch (e) {
+      if (!alive || current !== generation) return
+      manual.disabled = true
       polling = false
       toggle.textContent = 'Retry metrics'
       updated.textContent = 'Updates paused. ' + report(e)
     } finally {
       reading = false
+      manual.disabled = !polling
+      if (current !== generation && polling) void refresh()
     }
   }
   const toggle = btn(
     'Pause or resume metrics',
     null,
     () => {
+      generation++
       polling = !polling
+      manual.disabled = !polling || reading
       toggle.textContent = polling ? 'Pause' : 'Resume'
-      if (polling) return refresh()
+      if (polling) {
+        updated.textContent = 'Loading resource samples…'
+        return refresh()
+      }
       updated.textContent = 'Updates paused'
     },
     'secondary',
@@ -193,7 +226,7 @@ export function manageServer(
         'Create backup',
         'Use one available backup slot. Existing backups will be kept.',
       )
-      create.disabled = data.canCreate === false
+      create.disabled = data.canCreate === false || data.remaining === 0
       backupList.replaceChildren(
         span(
           'muted',
@@ -220,7 +253,12 @@ export function manageServer(
           div(
             'zapxCard',
             el('strong', '', b.name || b.kind),
-            span('', b.status + ' · ' + new Date(b.created).toLocaleString()),
+            span(
+              '',
+              b.status +
+                ' · ' +
+                (sampleDate(b.created) ? new Date(b.created).toLocaleString() : 'Date unavailable'),
+            ),
             span('muted', b.id + (b.mb != null ? ' · ' + b.mb.toFixed(1) + ' MiB' : '')),
             actions,
           ),
@@ -241,7 +279,8 @@ export function manageServer(
     ),
     prompt,
     message,
-    div('row', el('strong', 'grow', 'Resources'), toggle),
+    div('row', el('strong', 'grow', 'Resources'), manual, toggle),
+    ...(kind === 'game' ? [] : [period]),
     updated,
     graphs,
   )
@@ -258,9 +297,11 @@ export function manageServer(
     controls,
   )
   void refresh()
+  document.addEventListener('visibilitychange', refresh)
   const timer = setInterval(refresh, 30000)
   return () => {
     alive = false
+    document.removeEventListener('visibilitychange', refresh)
     clearInterval(timer)
     root.replaceChildren()
   }

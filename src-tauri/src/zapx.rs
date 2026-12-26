@@ -82,8 +82,17 @@ fn route(m: &Value, collection: &str, action: &str) -> Result<(reqwest::Method, 
         method = Method::POST;
     }
     let path = match action {
-        "metrics" if dedicated => "metrics?range=1h".into(),
-        "metrics" => "metrics".into(),
+        "metrics" => match (collection, crate::s(m, "period")) {
+            ("dedicated-servers", "" | "1h") => "metrics?range=1h",
+            ("dedicated-servers", "24h") => "metrics?range=24h",
+            ("dedicated-servers", "7d") => "metrics?range=7d",
+            ("vservers", "" | "1h") => "metrics?timeframe=hour",
+            ("vservers", "24h") => "metrics?timeframe=day",
+            ("vservers", "7d") => "metrics?timeframe=week",
+            ("gameservers", "") => "metrics",
+            _ => anyhow::bail!("Unsupported metrics period."),
+        }
+        .into(),
         "start" | "restart" | "stop" => {
             if dedicated && action != "start" {
                 body = json!({"mode":if action=="restart" {"gracefulRestart"} else {"gracefulShutdown"}});
@@ -142,7 +151,15 @@ fn project(body: &[u8], action: &str, collection: &str) -> Result<Value> {
                 .map(Vec::as_slice)
                 .unwrap_or_else(|| std::slice::from_ref(metrics));
             let mut out = Vec::new();
-            for p in points.iter().rev().take(240).rev() {
+            // Spread the display budget across the full interval, including both endpoints.
+            let count = points.len().min(120);
+            for i in 0..count {
+                let index = if count < 2 {
+                    0
+                } else {
+                    i * (points.len() - 1) / (count - 1)
+                };
+                let p = &points[index];
                 let memory = p["memoryUsedMb"]
                     .as_f64()
                     .or_else(|| p["memory"]["usedMb"].as_f64());
@@ -321,6 +338,45 @@ mod tests {
         assert!(route(&m, "vservers", "wipe").is_err());
         m["server"] = json!("../other");
         assert!(route(&m, "gameservers", "metrics").is_err());
+    }
+    #[test]
+    fn metric_periods() {
+        for (period, frame) in [("1h", "hour"), ("24h", "day"), ("7d", "week")] {
+            let m = json!({"server":"srv-1","period":period});
+            assert!(route(&m, "vservers", "metrics")
+                .unwrap()
+                .1
+                .ends_with(&format!("metrics?timeframe={frame}")));
+            assert!(route(&m, "dedicated-servers", "metrics")
+                .unwrap()
+                .1
+                .ends_with(&format!("metrics?range={period}")));
+            assert!(route(&m, "gameservers", "metrics").is_err());
+        }
+        assert!(route(
+            &json!({"server":"srv-1","period":"other"}),
+            "vservers",
+            "metrics"
+        )
+        .is_err());
+        assert!(route(&json!({"server":"srv-1"}), "gameservers", "metrics")
+            .unwrap()
+            .1
+            .ends_with("/metrics"));
+    }
+    #[test]
+    fn metric_history_keeps_both_ends() {
+        for n in [0, 1, 120, 121, 500] {
+            let input = json!({"success":true,"data":{"metrics":{"points":(0..n).map(|time|json!({"time":time})).collect::<Vec<_>>()}}});
+            let rows =
+                project(&serde_json::to_vec(&input).unwrap(), "metrics", "vservers").unwrap();
+            let points = rows.as_array().unwrap();
+            assert_eq!(points.len(), n.min(120));
+            if n > 0 {
+                assert_eq!(points[0]["time"], 0);
+                assert_eq!(points.last().unwrap()["time"], n - 1);
+            }
+        }
     }
     #[test]
     fn dashboard_projection() {

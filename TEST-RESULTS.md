@@ -1,3 +1,13 @@
+# MoonTerm 1.10.3 verification
+
+- Windows x64 release tests passed with 52 Rust tests and four optional live checks skipped. TypeScript, frontend regression tests and the UI build passed.
+- The ZapX Windows fixture covered filter retention, forgetting a key, clearing a pending key on service changes, switching graph ranges, pausing and resuming, canceling actions, power controls and backups. Additional simulated panel checks covered offline refresh, stale responses, missing dates, zero readings and exhausted backup slots. No live ZapX credentials or infrastructure were used.
+- Windows fixtures passed for workspace restoration, terminal input, connections and saved login handling, including refusal after a host key change. Tests used disposable data and loopback connections.
+- npm audit reported no advisories. A local comparison of the Rust lockfile against RustSec advisory ranges at bc59f0e found no remaining matches after updating zip from 6.0.0 to 9.10.1. This check does not establish that the application is free of vulnerabilities.
+- Microsoft Defender reported no threats in the unsigned Windows EXE. The production build opened a responsive window, initialized a disposable database and exited with code 0. Checks found no local Windows profile paths or fixture markers in the executable.
+
+SHA-256 for MoonTerm.exe is `fd9f366d9a8b93afcf3e99aeeaec9e8ba55bf4187540b11cf6cf5830438c3a70`.
+
 # MoonTerm 1.10.2 verification
 
 The UI type check, production bundle and Node tests passed locally. The added tests cover ZapX session defaults, omission of extra inventory fields, paste confirmation and clipboard isolation during broadcast. A separate simulated DOM check exercised the panel with synthetic data, including rejected credentials, missing IPs, filtering and closing while loading.
